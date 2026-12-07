@@ -14,7 +14,7 @@ export function policy(env:Readonly<Record<string,string|undefined>>):Policy{
   return {mode};
 }
 export function schedules(config:Policy,jobs:{explore:()=>Promise<unknown>;review:(publish:boolean)=>Promise<unknown>}){
-  const tasks=[{name:'explore',minutes:6*60,run:jobs.explore}];
+  const tasks=[{name:'explore',minutes:60,run:jobs.explore}];
   if(config.mode!=='off')tasks.push({name:'review',minutes:15,run:()=>jobs.review(config.mode==='comment')});
   return tasks;
 }
