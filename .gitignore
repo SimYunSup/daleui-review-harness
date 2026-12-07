@@ -1,0 +1,6 @@
+.harness/
+node_modules/
+# Host-only delivery adapters and deployment credentials
+/.local/
+.env
+.env.*

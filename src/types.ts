@@ -1,0 +1,21 @@
+import type {Regression} from './regressions';
+import type {ButtonDesignRecord} from './button-evidence';
+export type Track = 'explore' | 'review';
+export interface RunOptions {
+  mode?: 'tests' | 'release' | 'light';
+  source?: string;
+  component?: string;
+  files?: string[];
+}
+export interface RunResult { status: 'pass' | 'fail' | 'error'; log: string; }
+export interface StateContext {
+  state: Record<string, unknown>;
+  report(record: Record<string, unknown>): void;
+}
+interface Context extends StateContext {
+  repo: string;
+  plan(prompt: string): Promise<string>;
+  run(sha: string, options: RunOptions): Promise<RunResult>;
+}
+export interface ExploreContext extends Context { sha: string; }
+export interface ReviewContext extends Context { publish: boolean; regressions?: Regression[]; buttonDesign?: ButtonDesignRecord; }

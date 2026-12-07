@@ -1,0 +1,544 @@
+import {randomUUID} from 'node:crypto';
+import type * as Fs from 'node:fs';
+import type * as Path from 'node:path';
+import type {RunOptions, RunResult} from './types';
+
+// Every run gets fresh Docker volumes holding a `git archive` snapshot: no .git, no host mounts, no host env.
+// Network is enabled only for `bun install --ignore-scripts`; anything that executes repository code runs with
+// `--network none`. Consumer verification uses a second volume that untrusted code never touches before its
+// networked install.
+
+const IMAGE = 'oven/bun:1.3.14-slim';
+const MIB = 1024 * 1024;
+const MINUTE = 60_000;
+/** Exit code harness scripts use for an assertion-level failure (vs. any other non-zero = setup error). */
+const FAIL = 10;
+/** Exit code harness scripts use when the snapshot cannot be prepared for checking. */
+const SETUP = 97;
+const LOG_CHARS = 120_000;
+const SOURCE_BYTES = 256 * 1024;
+const MAX_FILES = 200;
+const LIMITS = [
+  '--cpus', '2', '--memory', '4g', '--memory-swap', '4g', '--pids-limit', '1024',
+  '--read-only', '--tmpfs', '/tmp:rw,exec,nosuid,size=2g',
+  '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', 'bun',
+];
+const ENV = {
+  HOME: '/home/bun', TMPDIR: '/tmp', CI: 'true', NO_COLOR: '1', FORCE_COLOR: '0', DO_NOT_TRACK: '1',
+  STORYBOOK_DISABLE_TELEMETRY: '1', TZ: 'UTC', LANG: 'C.UTF-8',
+};
+
+const EXTRACT = 'set -eu; mkdir -p /home/bun/repo /home/bun/out; exec tar -x --no-same-owner -C /home/bun/repo -f -';
+const INSTALL = `set -eu
+cd /home/bun/repo
+test -f bun.lock || test -f bun.lockb || { echo 'harness: snapshot has no bun lockfile' >&2; exit ${SETUP}; }
+exec bun install --frozen-lockfile --ignore-scripts --no-progress`;
+const CODEGEN = `if [ -x node_modules/.bin/panda ]; then node_modules/.bin/panda codegen || STEP_FAILED 'panda codegen failed'; fi`;
+const TESTS = `set -u
+cd /home/bun/repo
+STEP_FAILED() { echo "harness: $1" >&2; exit ${SETUP}; }
+gen=$1; shift
+if [ -n "$gen" ]; then
+  [ -d "$(dirname "$gen")" ] || STEP_FAILED "component directory $(dirname "$gen") does not exist"
+  cat > "$gen"
+fi
+for f in "$@"; do [ -f "$f" ] || STEP_FAILED "test file $f does not exist"; done
+${CODEGEN}
+[ -x node_modules/.bin/vitest ] || STEP_FAILED 'vitest is not installed'
+exec node_modules/.bin/vitest run --reporter=default --reporter=json --outputFile.json=/home/bun/out/vitest.json \${gen:+"$gen"} "$@"`;
+const BUILD = `set -u
+cd /home/bun/repo
+STEP_FAILED() { echo "harness: $1" >&2; exit ${FAIL}; }
+${CODEGEN}
+bun run build || STEP_FAILED 'build failed'
+rm -rf /home/bun/pkg && mkdir /home/bun/pkg
+bun pm pack --ignore-scripts --destination /home/bun/pkg || STEP_FAILED 'pack failed'`;
+const CONSUMER_INSTALL = `set -eu
+rm -rf /home/bun/consumer
+cd /tmp && bun -e "$1"
+cd /home/bun/consumer && exec bun install --ignore-scripts --no-progress`;
+const VERIFY = `set -u
+cd /home/bun/consumer
+bun -e "$1"; code=$?
+if [ $code -ne 0 ] && [ $code -ne ${FAIL} ]; then exit $code; fi
+node_modules/.bin/tsc -p tsconfig.json --pretty false || { echo 'harness: consumer type check failed' >&2; code=${FAIL}; }
+exit $code`;
+const LIGHT = 'set -eu; cd /tmp; exec bun -e "$1"';
+
+type Status = RunResult['status'];
+type Verdict = {status: Status; reason: string};
+interface Outcome { code: number; stdout: string; output: string; timedOut: boolean; overflow: boolean; seconds: number }
+interface Deps {
+  fs: typeof Fs;
+  path: typeof Path;
+  resolve(spec: string, from: string): string;
+  load(file: string): Promise<Record<string, unknown>>;
+}
+interface Phase {
+  network?: boolean;
+  mounts: string[];
+  args?: string[];
+  stdin?: ReadableStream<Uint8Array> | Blob;
+  timeoutMs: number;
+  limit?: number;
+  quiet?: boolean;
+}
+
+export async function run(repo: string, sha: string, options: RunOptions): Promise<RunResult> {
+  const invalid = validate(sha, options);
+  if (invalid) return {status: 'error', log: `error: ${invalid}`};
+  const box = new Sandbox();
+  try {
+    const verdict = await check(box, repo, sha, options);
+    return box.result(verdict);
+  } catch (e) {
+    return box.result({status: 'error', reason: e instanceof Error ? e.message : String(e)});
+  } finally {
+    await box.dispose();
+  }
+}
+
+async function check(box: Sandbox, repo: string, sha: string, options: RunOptions): Promise<Verdict> {
+  const known = await exec(['git', '-C', repo, 'cat-file', '-e', `${sha}^{commit}`], {timeoutMs: MINUTE, limit: MIB});
+  if (known.code !== 0) return error(`commit ${sha} is not available in ${repo}`);
+  const work = await box.volume();
+  const repoMount = [`${work}:/home/bun`];
+  const git = Bun.spawn(['git', '-C', repo, 'archive', '--format=tar', sha], {stdout: 'pipe', stderr: 'pipe', windowsHide: true});
+  const gitErr = new Response(git.stderr).text();
+  const extract = await box.phase('snapshot', EXTRACT, {mounts: repoMount, stdin: git.stdout, timeoutMs: 5 * MINUTE});
+  if (!ok(extract)) git.kill();
+  const archived = await git.exited;
+  if (archived !== 0) return error(`git archive exited ${archived}: ${(await gitErr).trim()}`);
+  if (!ok(extract)) return error(describe('snapshot extraction', extract));
+
+  const mode = options.mode ?? 'tests';
+  if (mode === 'light') {
+    const light = await box.phase('markdown-links', LIGHT, {
+      mounts: repoMount, timeoutMs: 3 * MINUTE,
+      args: [program(lightMain, {root: '/home/bun/repo', fail: FAIL, files:options.files}, [checkMarkdownLinks])],
+    });
+    return byExit(light, 'local Markdown links');
+  }
+
+  const install = await box.phase('install', INSTALL, {mounts: repoMount, network: true, timeoutMs: 15 * MINUTE});
+  if (!ok(install)) return error(describe('locked dependency install', install));
+
+  if (mode === 'tests') {
+    const gen = options.source !== undefined ? `src/components/${options.component}/${options.component}.harness.test.tsx` : '';
+    const source = options.source === undefined ? undefined : new Blob([options.source]);
+    const tests = await box.phase('vitest', TESTS, {
+      mounts: repoMount, args: [gen, ...(options.files ?? [])], stdin: source, timeoutMs: 15 * MINUTE, limit: 8 * MIB,
+    });
+    if (tests.timedOut || tests.overflow || tests.code === SETUP) return error(describe('test run', tests));
+    const report = await box.phase('vitest-report', 'exec cat /home/bun/out/vitest.json', {
+      mounts: repoMount, timeoutMs: MINUTE, limit: 64 * MIB, quiet: true,
+    });
+    let parsed: unknown;
+    try { parsed = JSON.parse(report.stdout); } catch { parsed = undefined; }
+    return classifyVitest(parsed, tests.code);
+  }
+
+  const build = await box.phase('build-pack', BUILD, {mounts: repoMount, timeoutMs: 15 * MINUTE, limit: 8 * MIB});
+  if (!ok(build)) return build.code === FAIL && !build.timedOut && !build.overflow ? {status: 'fail', reason: 'build or pack failed'} : error(describe('build', build));
+  const out = await box.volume();
+  const consumer = await box.phase('consumer-install', CONSUMER_INSTALL, {
+    mounts: [`${out}:/home/bun`, `${work}:/mnt/build:ro`], network: true, timeoutMs: 10 * MINUTE,
+    args: [program(makeConsumer, {build: '/mnt/build/repo', pkgDir: '/mnt/build/pkg', consumer: '/home/bun/consumer'})],
+  });
+  if (!ok(consumer)) return error(describe('consumer install', consumer));
+  const verify = await box.phase('consumer-verify', VERIFY, {
+    mounts: [`${out}:/home/bun`], timeoutMs: 5 * MINUTE,
+    args: [program(verifyPackage, {consumer: '/home/bun/consumer', fail: FAIL})],
+  });
+  return byExit(verify, 'packed exports, CSS and types');
+}
+
+function validate(sha: string, options: RunOptions): string | undefined {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) return 'sha must be a full lowercase commit id';
+  const mode = options.mode ?? 'tests';
+  if (!['tests', 'release', 'light'].includes(mode)) return `unknown mode ${String(mode)}`;
+  const {source, component, files} = options;
+  if (mode === 'release') return source !== undefined || component !== undefined || files !== undefined ? 'release accepts no test selectors' : undefined;
+  if (mode === 'light') return source !== undefined || component !== undefined || files?.some(f=>!f.endsWith('.md')||f.split('/').includes('..')) ? 'light accepts relative markdown files only' : undefined;
+  if ((source !== undefined && !component) || (component !== undefined && source === undefined && !files?.length)) return 'generated source requires a component, existing tests require file selectors';
+  if (source !== undefined && files !== undefined) return 'use either a generated test (source+component) or files, not both';
+  if (component !== undefined && !/^[A-Z][A-Za-z0-9]*$/.test(component)) return `invalid component name ${JSON.stringify(component)}`;
+  if (source !== undefined && (!source.trim() || Buffer.byteLength(source) > SOURCE_BYTES)) return `source must be non-empty and at most ${SOURCE_BYTES} bytes`;
+  if (files !== undefined) {
+    if (!Array.isArray(files) || !files.length || files.length > MAX_FILES) return `files must list 1–${MAX_FILES} test files`;
+    for (const file of files) {
+      const parts = typeof file === 'string' ? file.split('/') : [];
+      if (!parts.length || !/^[A-Za-z0-9_@.\-/]+$/.test(file) || file.startsWith('-') || parts.some(p => p === '' || p === '.' || p === '..')
+        || !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file)) return `invalid test file path ${JSON.stringify(file)}`;
+    }
+  }
+  return undefined;
+}
+
+class Sandbox {
+  private readonly id = `daleui-sbx-${randomUUID().slice(0, 12)}`;
+  private readonly containers: string[] = [];
+  private readonly volumes: string[] = [];
+  private readonly sections: string[] = [];
+
+  async volume(): Promise<string> {
+    const name = `${this.id}-v${this.volumes.length}`;
+    this.volumes.push(name);
+    const made = await exec(['docker', 'volume', 'create', '--label', 'daleui-harness=1', name], {timeoutMs: MINUTE, limit: MIB});
+    if (made.code !== 0) throw new Error(`docker volume create failed: ${made.output.trim()}`);
+    return name;
+  }
+
+  async phase(step: string, script: string, p: Phase): Promise<Outcome> {
+    const name = `${this.id}-${step}`;
+    this.containers.push(name);
+    const argv = [
+      'docker', 'run', '--rm', '--name', name, '--label', 'daleui-harness=1', '--network', p.network ? 'bridge' : 'none',
+      ...LIMITS, ...p.mounts.flatMap(m => ['-v', m]), '-w', '/tmp',
+      ...Object.entries(ENV).flatMap(([k, v]) => ['-e', `${k}=${v}`]), ...(p.stdin ? ['-i'] : []),
+      IMAGE, 'sh', '-c', script, 'sh', ...(p.args ?? []),
+    ];
+    const outcome = await exec(argv, {
+      stdin: p.stdin, timeoutMs: p.timeoutMs, limit: p.limit ?? 4 * MIB,
+      onAbort: () => exec(['docker', 'rm', '-f', name], {timeoutMs: MINUTE, limit: MIB}),
+    });
+    const flags = [outcome.timedOut && 'TIMEOUT', outcome.overflow && 'OUTPUT LIMIT'].filter(Boolean).join(' ');
+    const body = p.quiet && ok(outcome) ? '' : tail(clean(outcome.output), ok(outcome) ? 4_000 : 30_000);
+    this.sections.push(`### ${step}: exit ${outcome.code} in ${outcome.seconds.toFixed(1)}s ${flags}\n${body}`.trimEnd());
+    return outcome;
+  }
+
+  result({status, reason}: Verdict): RunResult {
+    const head = `${status}: ${reason}`;
+    const rest = this.sections.join('\n\n');
+    return {status, log: rest ? `${head}\n\n${tail(rest, LOG_CHARS)}` : head};
+  }
+
+  async dispose(): Promise<void> {
+    const quiet = {timeoutMs: 2 * MINUTE, limit: MIB};
+    if (this.containers.length) await exec(['docker', 'rm', '-f', ...this.containers], quiet).catch(() => undefined);
+    if (this.volumes.length) await exec(['docker', 'volume', 'rm', '-f', ...this.volumes], quiet).catch(() => undefined);
+  }
+}
+
+async function exec(argv: string[], o: {stdin?: ReadableStream<Uint8Array> | Blob; timeoutMs: number; limit: number; onAbort?: () => Promise<unknown>}): Promise<Outcome> {
+  const started = performance.now();
+  const proc = Bun.spawn(argv, {stdin: o.stdin ?? 'ignore', stdout: 'pipe', stderr: 'pipe', windowsHide: true});
+  const all: Uint8Array[] = [], out: Uint8Array[] = [];
+  let bytes = 0, reason: 'timeout' | 'overflow' | undefined, aborted: Promise<unknown> | undefined;
+  const abort = (why: 'timeout' | 'overflow') => {
+    if (reason) return;
+    reason = why;
+    aborted = o.onAbort?.();
+    proc.kill();
+  };
+  const timer = setTimeout(abort, o.timeoutMs, 'timeout');
+  const pump = async (stream: ReadableStream<Uint8Array>, own?: Uint8Array[]) => {
+    for await (const chunk of stream) {
+      bytes += chunk.byteLength;
+      if (bytes > o.limit) { abort('overflow'); continue; }
+      all.push(chunk);
+      own?.push(chunk);
+    }
+  };
+  let code: number;
+  try {
+    await Promise.all([pump(proc.stdout, out), pump(proc.stderr)]);
+    code = await proc.exited;
+  } finally {
+    clearTimeout(timer);
+  }
+  await aborted;
+  const text = (chunks: Uint8Array[]) => new TextDecoder().decode(Buffer.concat(chunks));
+  return {code, stdout: text(out), output: text(all), timedOut: reason === 'timeout', overflow: reason === 'overflow', seconds: (performance.now() - started) / 1000};
+}
+
+const ok = (o: Outcome) => o.code === 0 && !o.timedOut && !o.overflow;
+const error = (reason: string): Verdict => ({status: 'error', reason});
+const clean = (s: string) => s.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+const tail = (s: string, n: number) => s.length <= n ? s : `…[${s.length - n} chars omitted]\n${s.slice(-n)}`;
+
+function describe(what: string, o: Outcome): string {
+  if (o.timedOut) return `${what} timed out`;
+  if (o.overflow) return `${what} exceeded the output limit`;
+  return `${what} failed (exit ${o.code})`;
+}
+
+function byExit(o: Outcome, what: string): Verdict {
+  if (ok(o)) return {status: 'pass', reason: `${what}: ok`};
+  if (o.code === FAIL && !o.timedOut && !o.overflow) return {status: 'fail', reason: `${what}: check failed`};
+  return error(describe(what, o));
+}
+
+/** Source of a `bun -e` program: helper declarations, then `entry(deps, args)` whose return value is the exit code. */
+function program(entry: {toString(): string}, args: Record<string, unknown>, helpers: {toString(): string}[] = []): string {
+  return `${helpers.join('\n')}
+const main = ${entry};
+const fs = require('node:fs'), path = require('node:path');
+Promise.resolve()
+  .then(() => main({fs, path, resolve: (s, d) => Bun.resolveSync(s, d), load: p => import(p)}, ${JSON.stringify(args)}))
+  .then(code => process.exit(code), e => { console.error(e && e.stack || e); process.exit(1); });`;
+}
+
+interface VitestAssertion { fullName?: string; title?: string; status?: string; failureMessages?: string[] }
+interface VitestFile { name?: string; status?: string; message?: string; assertionResults?: VitestAssertion[] }
+
+/** Assertion failures → fail; files that crash outside tests, empty runs, or unexplained exits → error. */
+export function classifyVitest(report: unknown, exitCode: number): Verdict {
+  const files = report && typeof report === 'object' && 'testResults' in report ? report.testResults : undefined;
+  if (!Array.isArray(files)) return error(`vitest produced no JSON report (exit ${exitCode})`);
+  if (!files.length) return error('vitest collected no test files');
+  const results: VitestFile[] = files;
+  const name = (f: VitestFile) => (f.name ?? '?').replace(/^\/home\/bun\/repo\//, '');
+  const first = (s: string | undefined) => tail(clean(s ?? '').trim().split('\n').slice(0, 6).join('\n'), 600);
+  const tests = results.flatMap(f => (f.assertionResults ?? []).map(a => ({file: name(f), a})));
+  const failed = tests.filter(t => t.a.status === 'failed');
+  const crashed = results.filter(f => f.status === 'failed' && !(f.assertionResults ?? []).some(a => a.status === 'failed'));
+  if (crashed.length) return error(`${crashed.length} test file(s) failed outside any test:\n${crashed.map(f => `- ${name(f)}: ${first(f.message)}`).join('\n')}`);
+  if (failed.length) return {status: 'fail', reason: `${failed.length} of ${tests.length} test(s) failed:\n${failed.map(t => `- ${t.file} › ${t.a.fullName ?? t.a.title}: ${first(t.a.failureMessages?.[0])}`).join('\n')}`};
+  if (!tests.length) return error('vitest ran no tests');
+  if (exitCode !== 0) return error(`vitest exited ${exitCode} although no test failed (unhandled error or threshold)`);
+  const passed = tests.filter(t => t.a.status === 'passed').length;
+  return {status: 'pass', reason: `${passed} passed, ${tests.length - passed} skipped in ${results.length} file(s)`};
+}
+
+/** Broken local links in *.md files: missing targets, targets outside `root`, and unknown heading anchors in .md targets. */
+export function checkMarkdownLinks(fs: typeof Fs, path: typeof Path, root: string, selected?: string[]): {files: number; links: number; broken: string[]} {
+  const markdown: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+      if (entry.name === 'node_modules' || entry.name === '.git') continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && /\.md$/i.test(entry.name)) markdown.push(full);
+    }
+  };
+  if(selected){for(const file of selected){const full=path.join(root,file);if(fs.existsSync(full)&&fs.lstatSync(full).isFile())markdown.push(full);}} else walk(root);
+  const blank = (s: string) => s.replace(/[^\n]/g, ' ');
+  // Lines with HTML comments blanked and fenced code emptied, so line numbers stay stable.
+  const prose = (file: string): string[] => {
+    let fence = '';
+    return fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').replace(/<!--[\s\S]*?-->/g, blank).split('\n').map(line => {
+      const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+      if (fence) {
+        if (marker && marker[0] === fence[0] && marker.length >= fence.length && /^\s*[`~]+\s*$/.test(line)) fence = '';
+        return '';
+      }
+      if (marker) { fence = marker; return ''; }
+      return line;
+    });
+  };
+  const anchors = new Map<string, Set<string>>();
+  const anchorsOf = (file: string): Set<string> => {
+    const known = anchors.get(file);
+    if (known) return known;
+    const set = new Set<string>(), seen = new Map<string, number>();
+    const lines = prose(file);
+    lines.forEach((line, i) => {
+      const atx = /^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line)?.[1];
+      const setext = line.trim() && /^ {0,3}(?:=+|-+)[ \t]*$/.test(lines[i + 1] ?? '') && !/^ {0,3}(?:[-*+>#|]|\d+[.)])/.test(line) ? line.trim() : undefined;
+      const heading = atx ?? setext;
+      if (heading !== undefined) {
+        const text = heading.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<[^>]+>/g, '').replace(/[*~`]/g, '').trim();
+        const slug = text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc} -]/gu, '').replace(/ /g, '-');
+        const n = seen.get(slug) ?? 0;
+        seen.set(slug, n + 1);
+        set.add(n ? `${slug}-${n}` : slug);
+      }
+      for (const m of line.matchAll(/<a\s[^>]*?(?:id|name)\s*=\s*["']([^"']+)["']/gi)) set.add(m[1].toLowerCase());
+    });
+    anchors.set(file, set);
+    return set;
+  };
+  const decode = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
+  const broken: string[] = [];
+  let links = 0;
+  for (const file of markdown) {
+    const shown = path.relative(root, file).split(path.sep).join('/');
+    prose(file).forEach((raw, i) => {
+      const line = raw.replace(/(`+)[^`]*?\1/g, blank);
+      const targets: string[] = [];
+      for (const m of line.matchAll(/\]\(\s*(<[^>\n]*>|(?:[^\s()]|\([^\s()]*\))+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g)) targets.push(m[1]);
+      const ref = /^ {0,3}\[[^\]]+\]:[ \t]*(<[^>]*>|\S+)/.exec(line)?.[1];
+      if (ref) targets.push(ref);
+      for (const m of line.matchAll(/<(?:a|img|source)\b[^>]*?\s(?:href|src)\s*=\s*["']([^"']*)["']/gi)) targets.push(m[1]);
+      for (const target of targets.map(t => t.replace(/^<|>$/g, '').trim())) {
+        if (!target || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target)) continue;
+        links++;
+        const hash = target.indexOf('#');
+        const local = decode((hash < 0 ? target : target.slice(0, hash)).replace(/\?.*$/, ''));
+        const anchor = hash < 0 ? '' : decode(target.slice(hash + 1));
+        const dest = local === '' ? file : local.startsWith('/') ? path.join(root, local) : path.resolve(path.dirname(file), local);
+        const where = `${shown}:${i + 1} → ${target}`;
+        const rel = path.relative(root, dest);
+        if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) broken.push(`${where} (outside the repository)`);
+        else if (!fs.existsSync(dest)) broken.push(`${where} (missing)`);
+        else if (anchor && /\.md$/i.test(dest) && fs.statSync(dest).isFile() && !anchorsOf(dest).has(anchor.toLowerCase())) broken.push(`${where} (no such heading)`);
+      }
+    });
+  }
+  return {files: markdown.length, links, broken};
+}
+
+function lightMain(d: Deps, a: {root: string; fail: number; files?:string[]}): number {
+  const r = checkMarkdownLinks(d.fs, d.path, a.root, a.files);
+  console.log(`checked ${r.links} local link(s) in ${r.files} Markdown file(s)`);
+  for (const b of r.broken) console.log(`broken: ${b}`);
+  return r.broken.length ? a.fail : 0;
+}
+
+/** Consumer manifest pinned to the versions the snapshot's lockfile installed. */
+function makeConsumer(d: Deps, a: {build: string; pkgDir: string; consumer: string}): number {
+  const {fs, path} = d;
+  type Manifest = {name: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; peerDependencies?: Record<string, string>};
+  const pkg = JSON.parse(fs.readFileSync(path.join(a.build, 'package.json'), 'utf8')) as Manifest;
+  const tarballs = fs.readdirSync(a.pkgDir).filter(f => f.endsWith('.tgz'));
+  if (tarballs.length !== 1) { console.error(`expected one packed tarball, found ${tarballs.length}`); return 1; }
+  fs.mkdirSync(a.consumer, {recursive: true});
+  fs.copyFileSync(path.join(a.pkgDir, tarballs[0]), path.join(a.consumer, 'package.tgz'));
+  const installed = (name: string): string | undefined => {
+    let manifest: unknown;
+    try { manifest = JSON.parse(fs.readFileSync(path.join(a.build, 'node_modules', name, 'package.json'), 'utf8')); } catch { return undefined; }
+    return manifest && typeof manifest === 'object' && 'version' in manifest && typeof manifest.version === 'string' ? manifest.version : undefined;
+  };
+  const dependencies: Record<string, string> = {[pkg.name]: 'file:./package.tgz'};
+  const peers = pkg.peerDependencies ?? {};
+  for (const name of new Set([...Object.keys(peers), 'react', 'react-dom'])) {
+    const version = installed(name) ?? peers[name];
+    if (version) dependencies[name] = version;
+  }
+  const devDependencies: Record<string, string> = {};
+  for (const name of ['typescript', '@types/react', '@types/react-dom']) {
+    const version = installed(name) ?? pkg.devDependencies?.[name];
+    if (version) devDependencies[name] = version;
+  }
+  if (!devDependencies.typescript) { console.error('snapshot does not pin typescript'); return 1; }
+  const overrides: Record<string, string> = {};
+  for (const name of Object.keys(pkg.dependencies ?? {})) {
+    const version = installed(name);
+    if (version) overrides[name] = version;
+  }
+  const manifest = {name: 'harness-consumer', private: true, type: 'module', dependencies, devDependencies, overrides};
+  fs.writeFileSync(path.join(a.consumer, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  console.log(JSON.stringify(manifest));
+  return 0;
+}
+
+/** Installed-tarball checks: every export target present, JS imports resolve and load, CSS imports resolve, types type-check. */
+async function verifyPackage(d: Deps, a: {consumer: string; fail: number}): Promise<number> {
+  const {fs, path} = d;
+  const failures: string[] = [], notes: string[] = [];
+  const message = (e: unknown) => e instanceof Error ? e.message : String(e);
+  const consumerPkg = JSON.parse(fs.readFileSync(path.join(a.consumer, 'package.json'), 'utf8')) as {dependencies: Record<string, string>};
+  const name = Object.keys(consumerPkg.dependencies).find(n => consumerPkg.dependencies[n] === 'file:./package.tgz');
+  if (!name) throw new Error('consumer manifest lacks the packed package');
+  const root = fs.realpathSync(path.join(a.consumer, 'node_modules', name));
+  type Manifest = {exports?: unknown; files?: string[]; main?: string; module?: string; types?: string; typings?: string};
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as Manifest;
+  const files: string[] = [];
+  const walk = (dir: string, rel: string): void => {
+    for (const e of fs.readdirSync(dir, {withFileTypes: true})) {
+      if (e.name === 'node_modules') continue;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(path.join(dir, e.name), r); else files.push(r);
+    }
+  };
+  walk(root, '');
+  const present = new Set(files);
+  const norm = (t: string) => t.replace(/^\.\//, '');
+  for (const field of ['main', 'module', 'types', 'typings'] as const) {
+    const t = pkg[field];
+    if (typeof t === 'string' && !present.has(norm(t))) failures.push(`package.json ${field} → ${t} is not in the tarball`);
+  }
+  for (const entry of pkg.files ?? []) {
+    if (!/[*?{}[\]!]/.test(entry) && !fs.existsSync(path.join(root, entry))) failures.push(`files entry ${entry} is not in the tarball`);
+  }
+
+  const flat = (t: unknown, conds: string[]): [string, string][] => typeof t === 'string' ? [[conds.join('+') || 'default', t]]
+    : Array.isArray(t) ? t.flatMap(x => flat(x, conds))
+    : t && typeof t === 'object' ? Object.entries(t).flatMap(([k, v]) => flat(v, [...conds, k])) : [];
+  const raw = pkg.exports;
+  const sugar = typeof raw === 'string' || Array.isArray(raw) || (!!raw && typeof raw === 'object' && !Object.keys(raw).some(k => k.startsWith('.')));
+  const map = (sugar ? {'.': raw} : raw) as Record<string, unknown> | undefined;
+  if (!map) failures.push('package.json has no exports map');
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const entries: {spec: string; targets: [string, string][]}[] = [];
+  for (const [key, value] of Object.entries(map ?? {})) {
+    const targets = flat(value, []);
+    if (!targets.length) continue;
+    if (!key.includes('*')) { entries.push({spec: key === '.' ? name : name + key.slice(1), targets}); continue; }
+    const primary = (targets.find(([c]) => !c.split('+').includes('types')) ?? targets[0])[1];
+    const parts = norm(primary).split('*');
+    const re = new RegExp(`^${esc(parts[0])}${parts.slice(1).map((p, i) => (i ? '\\1' : '(.+)') + esc(p)).join('')}$`);
+    const stems = [...new Set(files.flatMap(f => re.exec(f)?.[1] ?? []))];
+    if (!stems.length) failures.push(`exports ${key} → ${primary} matches no files`);
+    for (const stem of stems) entries.push({spec: name + key.slice(1).replaceAll('*', stem), targets: targets.map(([c, t]) => [c, t.replaceAll('*', stem)])});
+  }
+
+  const checkCss = (spec: string, file: string) => {
+    const css = fs.readFileSync(file, 'utf8');
+    if (!css.includes('{')) failures.push(`${spec} contains no CSS rules`);
+    for (const m of css.matchAll(/@import\s+(?:url\(\s*)?["']?([^"')\s;]+)/g)) {
+      const ref = m[1];
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(ref)) continue;
+      try {
+        if (ref.startsWith('.')) fs.statSync(path.resolve(path.dirname(file), ref)); else d.resolve(ref, a.consumer);
+      } catch { failures.push(`${spec}: @import "${ref}" does not resolve from a consumer`); }
+    }
+    for (const m of css.matchAll(/url\(\s*["']?([^"')]+?)["']?\s*\)/g)) {
+      const ref = m[1].trim();
+      if (/@import\s*$/.test(css.slice(Math.max(0, (m.index ?? 0) - 12), m.index)) || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(ref)) continue;
+      if (!fs.existsSync(path.resolve(path.dirname(file), ref.replace(/[?#].*$/, '')))) failures.push(`${spec}: url(${ref}) is missing`);
+    }
+  };
+
+  const typed: string[] = [], styles: string[] = [];
+  let main: Record<string, unknown> | undefined;
+  for (const {spec, targets} of entries) {
+    let runtime = false, types = false;
+    for (const [cond, target] of targets) {
+      if (!present.has(norm(target))) { failures.push(`${spec} [${cond}] → ${target} is missing`); continue; }
+      const file = path.join(root, target);
+      if (cond.split('+').includes('types')) {
+        types = true;
+        if (!/\.d\.[cm]?ts$/.test(target)) failures.push(`${spec} [${cond}] → ${target} is not a declaration file`);
+      } else if (target.endsWith('.css')) {
+        if (!styles.includes(spec)) { styles.push(spec); checkCss(spec, file); }
+      } else if (/\.[cm]?js$/.test(target)) runtime = true;
+    }
+    if (types) typed.push(spec);
+    if (!runtime) continue;
+    if (!types) failures.push(`${spec} has no types condition`);
+    try {
+      const resolved = fs.realpathSync(d.resolve(spec, a.consumer));
+      if (!targets.some(([, t]) => path.join(root, t) === resolved)) failures.push(`${spec} resolves to unexpected ${path.relative(root, resolved)}`);
+      const mod = await d.load(resolved);
+      if (!Object.keys(mod).length) failures.push(`${spec} has no exports`);
+      if (spec === name) main = mod;
+    } catch (e) { failures.push(`${spec} failed to import: ${message(e)}`); }
+  }
+  notes.push(`checked ${entries.length} export entr${entries.length === 1 ? 'y' : 'ies'} (${typed.length} typed, ${styles.length} CSS)`);
+
+  if (main && 'Button' in main) {
+    try {
+      const react = await d.load(d.resolve('react', a.consumer)) as {createElement(type: unknown, props: null, child: string): unknown};
+      const server = await d.load(d.resolve('react-dom/server', a.consumer)) as {renderToString(node: unknown): string};
+      if (server.renderToString(react.createElement(main.Button, null, 'harness-smoke')).includes('harness-smoke')) notes.push('Button rendered through react-dom/server');
+      else failures.push('Button did not render its children');
+    } catch (e) { failures.push(`Button failed to render: ${message(e)}`); }
+  }
+
+  fs.writeFileSync(path.join(a.consumer, 'css.d.ts'), 'declare module "*.css";\n');
+  fs.writeFileSync(path.join(a.consumer, 'check.ts'), [
+    ...styles.map(s => `import ${JSON.stringify(s)};`),
+    ...typed.map((s, i) => `import * as m${i} from ${JSON.stringify(s)};`),
+    `export const modules = [${typed.map((_, i) => `m${i}`).join(', ')}];`,
+  ].join('\n') + '\n');
+  fs.writeFileSync(path.join(a.consumer, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: {strict: true, target: 'ES2022', module: 'ESNext', moduleResolution: 'bundler', jsx: 'react-jsx', noEmit: true, skipLibCheck: true, types: []},
+    files: ['check.ts', 'css.d.ts'],
+  }));
+  for (const n of notes) console.log(n);
+  for (const f of failures) console.log(`failure: ${f}`);
+  return failures.length ? a.fail : 0;
+}

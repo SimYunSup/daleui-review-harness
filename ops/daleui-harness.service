@@ -1,0 +1,20 @@
+[Unit]
+Description=DaleUI autonomous quality checks
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/daleui-review-harness
+Environment=PATH=%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Optional DALEUI_BUTTON_DESIGN_RECORD: absolute path to operator-owned JSON (and PNG), outside the target checkout.
+# Fields: source="authenticated-figma-export", fileKey="mQ2ETYC6LXGOwVETov3CgO", nodeId="4356:7145",
+# versionId (Figma version), packageVersion, releaseCommit (full Git SHA), png (path relative to JSON), pngSha256.
+# Set approvedBy only for a recorded human approval; omit it for an unapproved export. No record is required.
+EnvironmentFile=-%h/.config/daleui-harness.env
+ExecStart=%h/.bun/bin/bun src/service.ts
+Restart=on-failure
+RestartSec=60
+UMask=0077
+
+[Install]
+WantedBy=default.target

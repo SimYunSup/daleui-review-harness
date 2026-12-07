@@ -1,0 +1,3 @@
+[test]
+# Review cases import components from a target Git revision inside the sandbox.
+pathIgnorePatterns = ["cases/**"]
