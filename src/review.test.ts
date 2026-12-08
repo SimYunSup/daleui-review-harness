@@ -58,8 +58,8 @@ function fixture(prFiles?: Record<string,string>) {
   return {repo: join(root, 'work'), origin, base, head};
 }
 
-function harness(opts: {repo: string; head: string; publish: boolean; decide: (call: Call, attempt: number) => Status; commitStatus?: unknown; liveHead?: string; prior?: string[]; issues?: number[]; regressions?: Regression[]}) {
-  const posts: Review[] = [], ghCalls: string[] = [], calls: Call[] = [], reports: Record<string, unknown>[] = [];
+function harness(opts: {repo: string; head: string; publish: boolean; decide: (call: Call, attempt: number) => Status; commitStatus?: unknown; liveHead?: string; prior?: {inline?: string[]; conversation?: string[]}; rejectInline?: boolean; issues?: number[]; regressions?: Regression[]}) {
+  const posts: Review[] = [], conversation: string[] = [], ghCalls: string[] = [], calls: Call[] = [], reports: Record<string, unknown>[] = [];
   const exec: Exec = async (exe, args, input) => {
     if (exe === 'git') return git(args[1] ?? '.', ...args.slice(2));
     ghCalls.push(args.join(' '));
@@ -69,9 +69,20 @@ function harness(opts: {repo: string; head: string; publish: boolean; decide: (c
     }]);
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({headRefOid: opts.liveHead ?? opts.head, state: 'OPEN', isDraft: false});
     if (args[0] === 'issue') return JSON.stringify({title: '버튼 눌림 상태 누락', body: 'aria-pressed가 없다', labels: [{name: 'bug'}]});
-    if (args.includes('POST')) { posts.push(JSON.parse(input ?? '') as Review); return '{}'; }
+    if (args.includes('POST') && args.includes('repos/DaleStudy/daleui/pulls/7/reviews')) {
+      if (opts.rejectInline) throw Error('gh: diff line invalid (HTTP 422)');
+      posts.push(JSON.parse(input ?? '') as Review);
+      return '{}';
+    }
+    if (args.includes('POST') && args.includes('repos/DaleStudy/daleui/issues/7/comments')) {
+      conversation.push(JSON.parse(input ?? '').body);
+      return '{}';
+    }
     if (args[0] === 'api' && args[1] === `repos/DaleStudy/daleui/commits/${opts.head}/status`) return JSON.stringify(opts.commitStatus ?? {});
-    if (args[0] === 'api') return (args[2] ?? '').endsWith('/reviews') ? (opts.prior ?? []).map(b => JSON.stringify(b)).join('\n') : '';
+    if (args[0] === 'api' && args[1] === '--paginate') {
+      const bodies = args[2]?.endsWith('pulls/7/comments') ? opts.prior?.inline : args[2]?.endsWith('issues/7/comments') ? opts.prior?.conversation : [];
+      return (bodies ?? []).map(b => JSON.stringify(b)).join('\n');
+    }
     throw new Error(`unexpected gh ${args.join(' ')}`);
   };
   const seen = new Map<string, number>();
@@ -88,7 +99,7 @@ function harness(opts: {repo: string; head: string; publish: boolean; decide: (c
       return {status: opts.decide(call, attempt), log: `${call.component ?? 'all'}@${rev.slice(0, 7)}`};
     },
   });
-  return {exec, ctx, posts, ghCalls, calls, reports};
+  return {exec, ctx, posts, conversation, ghCalls, calls, reports};
 }
 
 test('재현 가능한 회귀는 COMMENT 리뷰 하나와 변경 라인 코멘트로 게시하고, 이전 리뷰와 중복되면 다시 게시하지 않는다', async () => {
@@ -106,6 +117,9 @@ test('재현 가능한 회귀는 COMMENT 리뷰 하나와 변경 라인 코멘�
   expect(posted?.event).toBe('COMMENT');
   expect(posted?.commit_id).toBe(head);
   expect(posted?.comments.map(c => [c.path, c.line, c.side])).toEqual([['src/components/Button/Button.tsx', 4, 'RIGHT']]);
+  expect(posted?.comments[0]?.body).toContain('👍');
+  expect(posted?.comments[0]?.body).toContain('👎');
+  expect(h.conversation).toEqual([]);
   expect(h.reports.at(-1)?.kinds).toEqual(['new-component', 'fix']);
   // New component: head only, never compared against base.
   expect(h.calls.filter(c => c.component === 'Chip').map(c => c.rev)).toEqual([head]);
@@ -117,9 +131,43 @@ test('재현 가능한 회귀는 COMMENT 리뷰 하나와 변경 라인 코멘�
   expect(await review(h.ctx(state), h.exec)).toMatchObject({reviewed: 0, skipped: 1, published: 0});
   expect(h.calls).toHaveLength(runs);
 
-  const again = harness({repo, head, publish: true, issues: [12], prior: [posted?.body ?? ''], decide});
+  const again = harness({repo, head, publish: true, issues: [12], prior: {inline: [posted!.comments[0]!.body]}, decide});
   expect(await review(again.ctx({}), again.exec)).toMatchObject({findings: 0, published: 0});
   expect(again.posts).toHaveLength(0);
+});
+
+test('라인이 없는 지적만 개별 PR 대화 코멘트로 게시한다', async () => {
+  const {repo, head} = fixture({
+    'src/index.ts': 'export const x = 1;\n',
+    'src/components/Button/Button.tsx': 'export const Button = () => 1;\n',
+  });
+  const h = harness({repo, head, publish:true, decide:call => call.rev === head ? 'fail' : 'pass'});
+  expect(await review(h.ctx({}), h.exec)).toMatchObject({findings:2, published:1});
+  expect(h.posts[0]?.comments.map(c => c.path)).toEqual(['src/components/Button/Button.tsx']);
+  expect(h.conversation).toHaveLength(1);
+  expect(h.conversation[0]).toContain('전체 기존 테스트 회귀');
+  expect(h.conversation[0]).toContain('👎');
+  const marker = h.conversation[0]!.slice(h.conversation[0]!.lastIndexOf('<!--'));
+  expect(h.posts[0]?.body).not.toContain(marker);
+});
+
+test('422 뒤 일부 지적만 게시되면 재실행은 아직 없는 코멘트만 게시한다', async () => {
+  const {repo, head} = fixture();
+  const opts = {repo, head, publish:true, rejectInline:true, decide:(call: Call): Status => call.rev === head ? 'fail' : 'pass'};
+  const h = harness(opts);
+  const state = {};
+  await review(h.ctx(state), async (exe, args, input) => {
+    if (args.includes('POST') && h.conversation.length === 1) throw Error('HTTP 503');
+    return h.exec(exe, args, input);
+  });
+  expect(h.reports.at(-1)?.outcome).toBe('error');
+  expect(h.conversation).toHaveLength(1);
+  expect(h.conversation[0]).toContain('Chip 검증');
+  const retry = harness({...opts, prior:{conversation:h.conversation}});
+  expect(await review(retry.ctx(state), retry.exec)).toMatchObject({findings:1, published:1});
+  expect(retry.conversation).toHaveLength(1);
+  expect(retry.conversation[0]).toContain('Button 기존 테스트 회귀');
+  expect(retry.conversation[0]).toContain('👍');
 });
 
 test('불안정·인프라 오류·기존 실패는 지적하지 않고, 이슈가 head에서도 재현되면 지적한다', async () => {
@@ -131,7 +179,7 @@ test('불안정·인프라 오류·기존 실패는 지적하지 않고, 이슈�
   const state: Record<string, unknown> = {};
   expect(await review(h.ctx(state), h.exec)).toMatchObject({findings: 1, published: 1});
   expect(h.reports.at(-1)?.checks).toMatchObject([{id: 'component:Chip', head: 'error'}, {id: 'existing:Button', head: 'flaky'}, {id: 'repro:12', head: 'fail', base: 'fail'}]);
-  expect(h.posts[0]?.body).toContain('#12 재현 테스트');
+  expect(h.posts[0]?.comments[0]?.body).toContain('#12 재현 테스트');
 
   const preexisting = harness({repo, head, publish: true, decide: call => call.component === 'Button' ? 'fail' : 'pass'});
   expect(await review(preexisting.ctx({}), preexisting.exec)).toMatchObject({findings: 0, published: 0});

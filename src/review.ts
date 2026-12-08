@@ -21,8 +21,8 @@ interface Finding {key: string; domain: CheckDomain; title: string; detail: stri
 interface PrState {head: string; publish: boolean; published: string[]; evidenceKey: string | null}
 export interface ReviewSummary {open: number; reviewed: number; skipped: number; findings: number; published: number}
 
-const REPO = 'DaleStudy/daleui';
-const MARK = 'daleui-harness:finding:';
+export const REPO = 'DaleStudy/daleui';
+export const MARK = 'daleui-harness:finding:';
 const ATTEMPTS = 2;
 const COMPONENT = /^src\/components\/([^/]+)\/[^/]+$/;
 const TEST = /\.(test|spec)\.tsx?$/;
@@ -277,17 +277,27 @@ async function repro(ctx: ReviewContext, gh: (args: string[]) => Promise<string>
 
 async function publishReview(gh: (args: string[], input?: string) => Promise<string>, number: number, head: string, base: string, findings: Finding[]) {
   const header = `자동 검증에서 이 PR에 귀속되는 재현 가능한 문제를 발견했습니다. (head \`${head.slice(0, 7)}\`, base \`${base.slice(0, 7)}\`)`;
-  const markers = findings.map(f => `<!-- ${MARK}${f.key} -->`).join('\n');
-  const full = (f: Finding) => `**[${f.domain}] ${f.title}**\n\n${f.detail}`;
-  const comments = findings.flatMap(f => f.path && f.line ? [{path: f.path, line: f.line, side: 'RIGHT', body: `${full(f)}\n\n<!-- ${MARK}${f.key} -->`}] : []);
-  const body = [header, ...findings.map(f => f.path && f.line ? `- **${f.title}**: \`${f.path}:${f.line}\` 라인 코멘트 참고` : `- ${full(f)}`), markers].join('\n\n');
-  const post = (payload: object) => gh(['api', '--method', 'POST', `repos/${REPO}/pulls/${number}/reviews`, '--input', '-'], JSON.stringify(payload));
-  try {
-    await post({commit_id: head, event: 'COMMENT', body, comments});
-  } catch (e) {
-    // GitHub rejects the whole review (422) when a line is outside its diff; nothing was created, so retry body-only.
-    if (!comments.length || !(e instanceof Error) || !e.message.includes('HTTP 422')) throw e;
-    await post({commit_id: head, event: 'COMMENT', body: [header, ...findings.map(f => `- ${full(f)}`), markers].join('\n\n')});
+  const prompt = '이 지적이 유용하면 👍, 쓰지 않겠다면 👎 리액션을 이 코멘트에 남겨 주세요.';
+  const full = (f: Finding, context = '') => `**[${f.domain}] ${f.title}**\n\n${context}${f.detail}\n\n${prompt}\n\n<!-- ${MARK}${f.key} -->`;
+  const inline = findings.filter((f): f is Finding & {path: string; line: number} => f.path !== undefined && f.line !== undefined);
+  const post = (path: string, payload: object) => gh(['api', '--method', 'POST', `repos/${REPO}/${path}`, '--input', '-'], JSON.stringify(payload));
+  let inlinePublished = false;
+  if (inline.length) {
+    const comments = inline.map(f => ({path: f.path, line: f.line, side: 'RIGHT', body: full(f)}));
+    // Only mark the batch GitHub creates atomically. A later conversation comment can still fail.
+    const body = [header, ...inline.map(f => `- **${f.title}**: \`${f.path}:${f.line}\` 라인 코멘트 참고 <!-- ${MARK}${f.key} -->`)].join('\n\n');
+    try {
+      await post(`pulls/${number}/reviews`, {commit_id: head, event: 'COMMENT', body, comments});
+      inlinePublished = true;
+    } catch (e) {
+      // A 422 rejects the entire inline batch; use individual PR conversation comments instead.
+      if (!(e instanceof Error) || !e.message.includes('HTTP 422')) throw e;
+    }
+  }
+  for (const f of findings) {
+    if (inlinePublished && f.path && f.line) continue;
+    const location = f.path && f.line ? ` · \`${f.path}:${f.line}\`` : '';
+    await post(`issues/${number}/comments`, {body: full(f, `${header}${location}\n\n`)});
   }
 }
 

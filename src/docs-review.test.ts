@@ -11,9 +11,37 @@ test('records only other authors’ documentation suggestions, once per stable r
     if(args[1]==='view')return 'b';
     throw Error('unexpected GitHub mutation');
   };
-  const edit=async()=> '사용합니다.';
+  const pair={original:'사용해 보세요.',rewrite:'사용합니다.',reason:'문서 종결형을 맞춥니다.'};
+  const edit=async()=>JSON.stringify([pair]);
   await reviewDocs(ctx,query,edit);
   await reviewDocs(ctx,query,edit);
-  expect(reports).toEqual([{repo:'DaleStudy/daleui.com',pr:2,head:'b',suggestions:[{file:'button.mdx',text:'사용합니다.'}]}]);
+  expect(reports).toEqual([{repo:'DaleStudy/daleui.com',pr:2,head:'b',suggestions:[{file:'button.mdx',id:expect.stringMatching(/^[a-f0-9]{24}$/),...pair}]}]);
   expect(calls.filter(a=>a[0]==='api').map(a=>a.at(-1))).toEqual(['repos/DaleStudy/daleui.com/pulls/2/files?per_page=100']);
+});
+
+test('only attributable changed pairs consume a head; reordering a later revision preserves their IDs',async()=>{
+  const state={}, reports:Record<string,unknown>[]=[];
+  const ctx={state,report:(r:Record<string,unknown>)=>reports.push(r)};
+  let head='a';
+  const query=async(args:string[])=>{
+    if(args[1]==='list')return JSON.stringify([{number:3,headRefOid:head,author:{login:'editor'}}]);
+    if(args[0]==='api')return JSON.stringify([[{filename:'guide.md',patch:'@@ -1,3 +1,3 @@\n-원래 문장\n+첫 문장\n 주변 문장\n+끝 문장'}]]);
+    if(args[1]==='view')return head;
+    throw Error('unexpected command');
+  };
+  const first={original:'첫 문장',rewrite:'첫째 문장',reason:'설명'},last={original:'끝 문장',rewrite:'마지막 문장',reason:'설명'};
+  for(const bad of [{...first,original:'주변 문장'},{...first,original:'첫 문장\n끝 문장'},{...first,rewrite:first.original}]){
+    await reviewDocs(ctx,query,async()=>JSON.stringify([first,bad]));
+    expect(reports.at(-1)).toMatchObject({error:expect.any(String)});
+    expect(reports.at(-1)).not.toHaveProperty('suggestions');
+  }
+  await reviewDocs(ctx,query,async()=>JSON.stringify([first,last,first]));
+  const before=reports.at(-1)?.suggestions as {id:string}[];
+  expect(before).toHaveLength(2);
+  expect(before[0].id).not.toBe(before[1].id);
+  head='b';
+  await reviewDocs(ctx,query,async()=>JSON.stringify([last,{...first,reason:'새 설명'}]));
+  expect(reports.at(-1)?.suggestions).toEqual([
+    {id:before[1].id,file:'guide.md',...last},{id:before[0].id,file:'guide.md',...first,reason:'새 설명'}
+  ]);
 });
