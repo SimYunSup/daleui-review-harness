@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 344" role="img" aria-labelledby="title desc">
+  <title id="title">DaleUI 리뷰 하네스의 세 작업</title>
+  <desc id="desc">컴포넌트 탐색은 항상 실행합니다. PR 검증과 문서 교정은 read 또는 comment 모드에서 실행합니다. 세 작업은 SQLite에 기록하며, 코드 PR 검증만 comment 모드에서 GitHub에 게시합니다.</desc>
+  <style>
+    text { font: 15px system-ui,sans-serif; fill: #172b40; text-anchor: middle }
+    .head { font-size: 18px; font-weight: 700 }
+    .note { font-size: 14px; fill: #374e63 }
+    rect { fill: #eff6fb; stroke: #69879c }
+    path { fill: none; stroke: #69879c; stroke-width: 2 }
+  </style>
+  <rect x="10" y="12" width="258" height="136" rx="12"/><rect x="291" y="12" width="258" height="136" rx="12"/><rect x="572" y="12" width="258" height="136" rx="12"/>
+  <text x="139" y="43" class="head">컴포넌트 탐색</text><text x="139" y="72" class="note">daleui · 60분 · 항상 실행</text><text x="139" y="103">테스트 후보 생성</text><text x="139" y="127">Docker 실행 · 실패 재현</text>
+  <text x="420" y="43" class="head">코드 PR 검증</text><text x="420" y="72" class="note">daleui · 15분 · read / comment</text><text x="420" y="103">변경 유형별 검사 선택</text><text x="420" y="127">필요한 경우 기준 커밋과 비교</text>
+  <text x="701" y="43" class="head">문서 PR 교정</text><text x="701" y="72" class="note">daleui.com · 15분 · read / comment</text><text x="701" y="103">추가된 한국어 본문 검토</text><text x="701" y="127">humanizer-ko 기준으로 교정</text>
+  <path d="M139 149v47h562v-47 M420 149v75 m-5 -7 5 7 5 -7"/>
+  <rect x="230" y="228" width="380" height="60" rx="12"/><text x="420" y="265" class="head">작업별 SQLite에 결과 기록</text>
+  <rect x="100" y="306" width="640" height="32" rx="8"/><text x="420" y="328" class="note">GitHub 게시: 코드 PR의 검증 결과만 comment 모드에서 게시합니다.</text>
+</svg>
