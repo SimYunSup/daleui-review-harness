@@ -78,3 +78,14 @@ bun src/service.ts
 - 문서 교정안 조회·평가: `bun run feedback:docs list unrated`, `bun run feedback:docs vote <ID> <up|down> [이유]`
 
 문서 교정은 [humanizer-ko](https://github.com/rkttu/humanizer-ko)의 절차를 따릅니다. 국내 디자인 시스템 문서는 용례를 참고하는 데 쓰며, DaleUI의 API와 동작을 판단하는 근거로 쓰지 않습니다.
+
+## 설계에 참고한 하네스와 평가 사례
+
+| 참고 자료 | 참고한 부분 |
+| --- | --- |
+| Sanity의 [`design-system-agent-tester`](https://github.com/sanity-labs/design-system-agent-tester) · [설계 글](https://www.sanity.io/engineering/design-system-evals) | 에이전트가 만든 결과를 별도의 검사로 평가합니다. Sanity는 생성된 UI를 평가하고, DaleUI 하네스는 생성된 테스트를 실행해 컴포넌트 동작을 검증합니다. |
+| [Vercel의 에이전트 테스트 피라미드](https://vercel.com/blog/agent-evals) | 문제를 잡을 수 있는 가장 저렴한 검사를 먼저 선택합니다. 이 하네스는 문서의 로컬 링크 검사와 Docker에서 실행하는 동작·패키지 검사를 나눕니다. |
+| [Cursor Bugbot의 리뷰 피드백](https://cursor.com/blog/bugbot-learning) | 리뷰 지적별로 반응을 받는 방식입니다. DaleUI 하네스는 👍/👎를 조회하지만 평점을 바탕으로 규칙을 자동 변경하지는 않습니다. |
+| [*Harnesses That Improve Themselves*](https://arxiv.org/abs/2611.22299) | 검증을 모델의 판단과 분리하는 설계입니다. 모델은 테스트 후보를 제안할 수 있지만, 통과·실패는 격리된 실행 결과로 판정합니다. |
+
+컴포넌트 탐색에서 테스트 동작을 참고하는 별도 소스는 [Ark UI](https://github.com/chakra-ui/ark), [Radix Primitives](https://github.com/radix-ui/primitives), [React Spectrum](https://github.com/adobe/react-spectrum), [Primer React](https://github.com/primer/react)입니다. [허용된 테스트 파일만](src/explore.ts) 가져와 DaleUI의 공개 API에 맞게 바꿉니다.
