@@ -1,4 +1,5 @@
 import {resolve,join} from 'node:path';
+import {reviewDocs} from './docs-review';
 import {command,plan,withState} from './runtime';
 import {explore} from './explore';
 import {review} from './review';
@@ -30,6 +31,7 @@ if(import.meta.main){
     }),
     review:publish=>withState(dir,'review',ctx=>review({...common,...ctx,publish,regressions:regressions(join(root,'cases')),buttonDesign:loadButtonDesignRecord(process.env.DALEUI_BUTTON_DESIGN_RECORD)})),
   });
+  if(config.mode!=='off')jobs.push({name:'docs-review',minutes:15,run:()=>withState(join(dir,'docs'),'review',ctx=>reviewDocs(ctx))});
   await Promise.all(jobs.map(async job=>{for(;;){
     try {await job.run();}catch(e){console.error(`${job.name}: ${e instanceof Error?e.message:String(e)}`);}
     await Bun.sleep(job.minutes*60_000);
