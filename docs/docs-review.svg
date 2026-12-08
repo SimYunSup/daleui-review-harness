@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="331" viewBox="0 0 900 331" role="img" aria-labelledby="title desc">
+  <title id="title">문서 PR 교정</title>
+  <desc id="desc">추가된 한국어 본문의 교정안을 원문과 대조하고 로컬에 저장해 사람이 평가한다.</desc>
+  <style>
+    :root { color-scheme: light dark }
+    text { font: 16px system-ui, sans-serif; fill: var(--fg, currentColor) }
+    .title { font-size: 30px; font-weight: 750 }
+    .section { font-size: 23px; font-weight: 700 }
+    .label { font-weight: 700 }
+    .note { font-size: 15px; fill: var(--muted, currentColor) }
+    .center { text-anchor: middle }
+    rect { rx: 9; fill: none; stroke: var(--border, currentColor); stroke-opacity: .35 }
+    .result { stroke: var(--accent, currentColor); stroke-opacity: .7; stroke-width: 1.5 }
+    .edge { fill: none; stroke: var(--muted, currentColor); stroke-width: 1.5; marker-end: url(#arrow) }
+    .rule { stroke: var(--border, currentColor); stroke-opacity: .35 }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1l6 3-6 3" fill="none" stroke="var(--muted, currentColor)" stroke-width="1.2"/>
+    </marker>
+  </defs>
+
+  <g transform="translate(0 16)">
+    <path class="rule" d="M24 0h852"/>
+    <text x="24" y="34" class="section">03 · 문서 PR 교정</text>
+    <rect x="24" y="49" width="852" height="65"/>
+    <text x="42" y="75" class="label">daleui.com의 열린 PR → 추가된 한국어가 있는 Markdown·MDX diff</text>
+    <text x="42" y="99" class="note">초안·SimYunSup 작성 PR·검토한 head 제외 · 교정 기준이 바뀌면 다시 검토</text>
+    <path class="edge" d="M450 114v22"/>
+    <rect x="24" y="137" width="852" height="65"/>
+    <text x="42" y="163" class="label">humanizer-ko 기준으로 교정 → 응답의 원문을 실제 추가 줄과 대조</text>
+    <text x="42" y="187" class="note">본문만 교정하도록 요청 · 의미·수치·API는 유지 · 원문 / 교정문 / 이유를 제안별로 검증</text>
+    <path class="edge" d="M450 202v22"/>
+    <rect x="24" y="225" width="852" height="75" class="result"/>
+    <text x="42" y="251" class="label">head가 그대로면 docs/review.sqlite에 교정안 저장 · GitHub 게시 없음</text>
+    <text x="42" y="276" class="note">사람이 CLI에서 교정안을 검토하고 평가 · 평가는 docs/feedback.sqlite에 별도 저장</text>
+  </g>
+</svg>

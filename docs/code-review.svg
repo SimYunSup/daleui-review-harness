@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="686" viewBox="0 0 900 686" role="img" aria-labelledby="title desc">
+  <title id="title">코드 PR 검증</title>
+  <desc id="desc">변경 유형으로 검사를 고르고 head와 merge-base에서 판정한 뒤 조건에 따라 GitHub에 게시한다.</desc>
+  <style>
+    :root { color-scheme: light dark }
+    text { font: 16px system-ui, sans-serif; fill: var(--fg, currentColor) }
+    .title { font-size: 30px; font-weight: 750 }
+    .section { font-size: 23px; font-weight: 700 }
+    .label { font-weight: 700 }
+    .note { font-size: 15px; fill: var(--muted, currentColor) }
+    .center { text-anchor: middle }
+    rect { rx: 9; fill: none; stroke: var(--border, currentColor); stroke-opacity: .35 }
+    .result { stroke: var(--accent, currentColor); stroke-opacity: .7; stroke-width: 1.5 }
+    .edge { fill: none; stroke: var(--muted, currentColor); stroke-width: 1.5; marker-end: url(#arrow) }
+    .rule { stroke: var(--border, currentColor); stroke-opacity: .35 }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1l6 3-6 3" fill="none" stroke="var(--muted, currentColor)" stroke-width="1.2"/>
+    </marker>
+  </defs>
+
+  <g transform="translate(0 16)">
+    <path class="rule" d="M24 0h852"/>
+    <text x="24" y="34" class="section">02 · 코드 PR 검증</text>
+    <rect x="24" y="49" width="852" height="67"/>
+    <text x="42" y="75" class="label">열린 DaleUI PR → 대상 선별 → head와 base 고정</text>
+    <text x="42" y="99" class="note">초안·이미 처리한 상태 제외 · fetch한 head가 목록과 다르면 보류 · base는 대상 브랜치와의 merge-base</text>
+    <path class="edge" d="M450 116v22"/>
+    <rect x="24" y="139" width="852" height="99"/>
+    <text x="42" y="164" class="label">base…head의 변경으로 검사 선택 · 분류는 중복 가능</text>
+    <text x="42" y="190">신규 컴포넌트: 기존 테스트 또는 생성한 공개 동작 검사</text>
+    <text x="42" y="217">수정: 기존·PR 테스트 및 연결 이슈 재현</text>
+    <text x="496" y="190">경량 변경: 로컬 링크·의존성 변경 검사</text>
+    <text x="496" y="217">릴리스: 빌드·패키지 검사</text>
+    <path class="edge" d="M450 238v22"/>
+    <rect x="24" y="261" width="852" height="130"/>
+    <text x="42" y="286" class="label">Docker 검사 (§04) · head가 두 번 실패한 경우에만 지적 후보 판정</text>
+    <text x="42" y="313">신규 컴포넌트·PR 테스트 → head만 판정</text>
+    <text x="42" y="337">기존 회귀 검사 → base가 두 번 통과해야 새 회귀</text>
+    <text x="42" y="361">연결 이슈 재현 → base도 두 번 실패해야 미해결 문제</text>
+    <text x="42" y="382" class="note">오류·불안정은 지적하지 않음 · Button의 디자인·스토리 근거는 따로 기록하고 시각 판정은 사람에게 남김</text>
+    <path class="edge" d="M450 391v22"/>
+    <rect x="24" y="414" width="852" height="45"/>
+    <text x="42" y="442" class="label">기존 리뷰·코멘트와 중복 제거 → 새 지적이 있고 comment 모드인가?</text>
+    <path class="edge" d="M450 459v14H230v22"/><path class="edge" d="M450 459v14h220v22"/>
+    <rect x="24" y="496" width="412" height="82"/>
+    <text x="42" y="521" class="label">아니요 · GitHub 쓰기 없음</text>
+    <text x="42" y="545" class="note">read에서는 새 지적도 로컬에 기록</text>
+    <text x="42" y="566" class="note">검증이 불완전하면 다음 회차의 검토 대상으로 남김</text>
+    <rect x="464" y="496" width="412" height="82"/>
+    <text x="482" y="521" class="label">예 · PR이 열려 있고 head가 같을 때만 게시</text>
+    <text x="482" y="545" class="note">라인 리뷰 우선 · 위치가 없거나 GitHub 422면 대화 코멘트</text>
+    <text x="482" y="566" class="note">독자는 코멘트의 👍 / 👎로 지적 평가</text>
+    <path class="edge" d="M230 578v12h220v14"/><path class="edge" d="M670 578v12H450v14"/>
+    <rect x="24" y="605" width="852" height="50" class="result"/>
+    <text x="42" y="636" class="label">review.sqlite · PR별 head/base, 검사 결과, 지적, 게시 상태</text>
+  </g>
+</svg>

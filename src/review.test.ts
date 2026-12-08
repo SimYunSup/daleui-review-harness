@@ -255,12 +255,14 @@ test('인증된 디자인 기록의 버전·승인·PNG 무결성을 구분하�
   expect(() => loadButtonDesignRecord(path)).toThrow('does not match');
 });
 
-test('새 Toggle에서는 기존 FormData 회귀 케이스를 head에서만 판정하고 시각 문제로 보고하지 않는다', async () => {
-  const {repo, head} = fixture({'src/components/Toggle/Toggle.tsx':'export const Toggle = () => null;', 'src/components/Toggle/Toggle.test.tsx':'// existing tests'});
-  const regressions = loadRegressions(join(import.meta.dir,'../cases'));
+test('새 컴포넌트의 등록된 회귀 케이스는 head에서만 판정하고 시각 문제로 보고하지 않는다', async () => {
+  const {repo, head} = fixture({'src/components/Chip/Chip.tsx':'export const Chip = () => null;', 'src/components/Chip/Chip.test.tsx':'// existing tests'});
+  const dir = join(dirname(repo), 'cases');
+  put(dir, {'Chip/label.test.tsx': 'test("레이블", () => {});'});
+  const regressions = loadRegressions(dir);
   const h = harness({repo, head, publish:false, regressions, decide:call => call.source ? 'fail' : 'pass'});
   expect(await review(h.ctx({}), h.exec)).toMatchObject({findings:1,published:0});
   expect(h.calls.filter(c => c.source).map(c=>c.rev)).toEqual([head, head]);
-  expect(h.reports.at(-1)).toMatchObject({componentEvidence:[],checks:[{id:'component:Toggle',head:'pass'},
-    {id:'regression:Toggle/controlled-form-data.test.tsx',domain:'behavior',head:'fail'}],findings:[{domain:'behavior'}]});
+  expect(h.reports.at(-1)).toMatchObject({componentEvidence:[],checks:[{id:'component:Chip',head:'pass'},
+    {id:'regression:Chip/label.test.tsx',domain:'behavior',head:'fail'}],findings:[{domain:'behavior'}]});
 });

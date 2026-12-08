@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="400" viewBox="0 0 900 400" role="img" aria-labelledby="title desc">
+  <title id="title">공통 Docker 검증</title>
+  <desc id="desc">커밋 스냅샷을 분리된 볼륨에 복원해 링크, 테스트, 패키지를 검사한다.</desc>
+  <style>
+    :root { color-scheme: light dark }
+    text { font: 16px system-ui, sans-serif; fill: var(--fg, currentColor) }
+    .title { font-size: 30px; font-weight: 750 }
+    .section { font-size: 23px; font-weight: 700 }
+    .label { font-weight: 700 }
+    .note { font-size: 15px; fill: var(--muted, currentColor) }
+    .center { text-anchor: middle }
+    rect { rx: 9; fill: none; stroke: var(--border, currentColor); stroke-opacity: .35 }
+    .result { stroke: var(--accent, currentColor); stroke-opacity: .7; stroke-width: 1.5 }
+    .edge { fill: none; stroke: var(--muted, currentColor); stroke-width: 1.5; marker-end: url(#arrow) }
+    .rule { stroke: var(--border, currentColor); stroke-opacity: .35 }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1l6 3-6 3" fill="none" stroke="var(--muted, currentColor)" stroke-width="1.2"/>
+    </marker>
+  </defs>
+
+  <g transform="translate(0 16)">
+    <path class="rule" d="M24 0h852"/>
+    <text x="24" y="34" class="section">04 · 공통 Docker 검증 · 탐색과 코드 PR</text>
+    <rect x="24" y="49" width="852" height="61"/>
+    <text x="42" y="74" class="label">검사마다 git archive로 지정 SHA만 새 Docker 볼륨에 복원</text>
+    <text x="42" y="97" class="note">작업 트리·.git·호스트 마운트·호스트 환경 변수 없이 시작</text>
+    <path class="edge" d="M450 110v13H160v14"/><path class="edge" d="M450 110v27"/><path class="edge" d="M450 110v13h290v14"/>
+    <rect x="24" y="138" width="272" height="139"/><rect x="314" y="138" width="272" height="139"/><rect x="604" y="138" width="272" height="139"/>
+    <text x="42" y="164" class="label">링크 검사</text>
+    <text x="42" y="191">의존성 설치 없이 실행</text>
+    <text x="42" y="216">로컬 파일·앵커 확인</text>
+    <text x="42" y="257" class="note">전 과정 오프라인</text>
+    <text x="332" y="164" class="label">동작·테스트 검사</text>
+    <text x="332" y="191">락파일 기준 의존성 설치</text>
+    <text x="332" y="216">필요하면 테스트 파일 주입</text>
+    <text x="332" y="241">Vitest 실행 및 JSON 판정</text>
+    <text x="332" y="263" class="note">설치 후 오프라인</text>
+    <text x="622" y="164" class="label">릴리스 검사</text>
+    <text x="622" y="191">의존성 설치 → 빌드·패킹</text>
+    <text x="622" y="216">별도 볼륨에 소비자 설치</text>
+    <text x="622" y="241">설치본의 exports·CSS·타입 확인</text>
+    <text x="622" y="263" class="note">빌드·소비자 검증은 오프라인</text>
+    <path class="edge" d="M160 277v13h290v13"/><path class="edge" d="M450 277v26"/><path class="edge" d="M740 277v13H450v13"/>
+    <rect x="24" y="304" width="852" height="66" class="result"/>
+    <text x="42" y="329" class="label">결과와 로그 반환 · 통과 / 검사 실패 / 실행 오류 구분 · 임시 볼륨 정리</text>
+    <text x="42" y="354" class="note">네트워크는 의존성 설치에서만 허용 · 설치 스크립트는 비활성화</text>
+  </g>
+</svg>

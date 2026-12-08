@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="408" viewBox="0 0 900 408" role="img" aria-labelledby="title desc">
+  <title id="title">컴포넌트 탐색</title>
+  <desc id="desc">고정 커밋의 컴포넌트로 테스트를 생성하거나 적용하고, Docker에서 실패를 재현한 뒤 SQLite에 기록한다.</desc>
+  <style>
+    :root { color-scheme: light dark }
+    text { font: 16px system-ui, sans-serif; fill: var(--fg, currentColor) }
+    .title { font-size: 30px; font-weight: 750 }
+    .section { font-size: 23px; font-weight: 700 }
+    .label { font-weight: 700 }
+    .note { font-size: 15px; fill: var(--muted, currentColor) }
+    .center { text-anchor: middle }
+    rect { rx: 9; fill: none; stroke: var(--border, currentColor); stroke-opacity: .35 }
+    .result { stroke: var(--accent, currentColor); stroke-opacity: .7; stroke-width: 1.5 }
+    .edge { fill: none; stroke: var(--muted, currentColor); stroke-width: 1.5; marker-end: url(#arrow) }
+    .rule { stroke: var(--border, currentColor); stroke-opacity: .35 }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1l6 3-6 3" fill="none" stroke="var(--muted, currentColor)" stroke-width="1.2"/>
+    </marker>
+  </defs>
+
+  <g transform="translate(0 16)">
+    <path class="rule" d="M24 0h852"/>
+    <text x="24" y="34" class="section">01 · 컴포넌트 탐색</text>
+    <rect x="24" y="49" width="852" height="64"/>
+    <text x="42" y="75" class="label">DaleUI 기본 브랜치의 커밋 고정 → 순번대로 최대 2개 컴포넌트 선택</text>
+    <text x="42" y="98" class="note">같은 SHA에서 소스·기존 테스트·참조 문서를 읽음 · 브랜치가 그대로여도 다음 컴포넌트로 이동</text>
+    <path class="edge" d="M450 113v12H230v13"/><path class="edge" d="M450 113v12h220v13"/>
+    <rect x="24" y="139" width="412" height="61"/><rect x="464" y="139" width="412" height="61"/>
+    <text x="42" y="163" class="label">DaleUI 공개 동작에서 새 테스트 생성</text>
+    <text x="42" y="185" class="note">컴포넌트당 최대 2개 · 이전에 탐색한 동작 참고</text>
+    <text x="482" y="163" class="label">허용된 외부 테스트에서 동작 가져오기</text>
+    <text x="482" y="185" class="note">커밋·파일·라이선스를 확인하고 DaleUI API에 맞게 변환</text>
+    <path class="edge" d="M230 200v12h220v14"/><path class="edge" d="M670 200v12H450v14"/>
+    <rect x="24" y="227" width="852" height="61"/>
+    <text x="42" y="251" class="label">중복·정적 검사·실행 예산 확인 → Docker에서 후보 하나씩 실행 (§04)</text>
+    <text x="42" y="273" class="note">실패하면 같은 SHA에서 재실행 · 같은 실패가 반복되면 테스트 오류인지 모델로 분류</text>
+    <path class="edge" d="M450 288v23"/>
+    <rect x="24" y="312" width="852" height="64" class="result"/>
+    <text x="42" y="337" class="label">explore.sqlite · 후보별 결과 및 회차 요약</text>
+    <text x="42" y="359" class="note">통과 / 재현된 실패 / 불안정 / 잘못된 테스트 / 환경 오류 · 실패 지문으로 중복 집계 · 자동 게시 없음</text>
+  </g>
+</svg>
