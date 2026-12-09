@@ -35,10 +35,10 @@
     <text x="496" y="217">릴리스: 빌드·패키지 검사</text>
     <path class="edge" d="M450 238v22"/>
     <rect x="24" y="261" width="852" height="130"/>
-    <text x="42" y="286" class="label">Docker 검사 (§04) · head가 두 번 실패한 경우에만 지적 후보 판정</text>
-    <text x="42" y="313">신규 컴포넌트·PR 테스트 → head만 판정</text>
-    <text x="42" y="337">기존 회귀 검사 → base가 두 번 통과해야 새 회귀</text>
-    <text x="42" y="361">연결 이슈 재현 → base도 두 번 실패해야 미해결 문제</text>
+    <text x="42" y="286" class="label">Docker 검사 (§04) · head에서 같은 실패가 두 번 반복되면 판정</text>
+    <text x="42" y="313">PR 테스트·기존 테스트·모델 생성 프로브 → 참고 결과로만 기록</text>
+    <text x="42" y="337">하네스 등록 검사 → 기존 컴포넌트는 base 통과 확인</text>
+    <text x="42" y="361">신규 컴포넌트의 등록 검사 → head에서 공개 동작 계약 확인</text>
     <text x="42" y="382" class="note">오류·불안정은 지적하지 않음 · Button의 디자인·스토리 근거는 따로 기록하고 시각 판정은 사람에게 남김</text>
     <path class="edge" d="M450 391v22"/>
     <rect x="24" y="414" width="852" height="45"/>

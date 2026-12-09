@@ -6,8 +6,9 @@ export interface RunOptions {
   source?: string;
   component?: string;
   files?: string[];
+  independent?: true;
 }
-export interface RunResult { status: 'pass' | 'fail' | 'error'; log: string; }
+export interface RunResult { status: 'pass' | 'fail' | 'error'; log: string; failureId?: string; }
 export interface StateContext {
   state: Record<string, unknown>;
   report(record: Record<string, unknown>): void;

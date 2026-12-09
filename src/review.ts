@@ -14,9 +14,9 @@ interface PullRequest {
   number: number; title: string; body: string; url: string; headRefOid: string; baseRefName: string; isDraft: boolean;
   closingIssuesReferences: {number: number; repository: {name: string; owner: {login: string}}}[];
 }
-interface Check {id: string; kind: Kind; title: string; options: RunOptions; mode: 'regression' | 'head-only' | 'repro'; component?: string; files: string[]}
+interface Check {id: string; kind: Kind; title: string; options: RunOptions; mode: 'regression' | 'head-only' | 'repro'; component?: string; files: string[]; basis?: 'harness'}
 type CheckDomain = 'behavior' | 'test-suite' | 'documentation' | 'package';
-interface CheckReport {id: string; domain: CheckDomain; kind: Kind; title: string; head: Status | 'flaky'; base?: Status | 'flaky'; evidence: string[]}
+interface CheckReport {id: string; domain: CheckDomain; kind: Kind; basis: 'harness' | 'reference'; title: string; head: Status | 'flaky'; base?: Status | 'flaky'; evidence: string[]; baseEvidence?: string[]}
 interface Finding {key: string; domain: CheckDomain; title: string; detail: string; path?: string; line?: number}
 interface PrState {head: string; publish: boolean; published: string[]; evidenceKey: string | null}
 export interface ReviewSummary {open: number; reviewed: number; skipped: number; findings: number; published: number}
@@ -27,6 +27,7 @@ const ATTEMPTS = 2;
 const COMPONENT = /^src\/components\/([^/]+)\/[^/]+$/;
 const TEST = /\.(test|spec)\.tsx?$/;
 const STORY = /\.stories\.tsx?$/;
+const TOOLCHAIN = /^(?:package\.json|bun\.lockb?|bunfig\.toml|\.npmrc|(?:.*\/)?(?:tsconfig[^/]*\.json|panda\.config\.[^/]+))$/;
 const RUNTIME = /^src\/.+\.(tsx?|css)$/;
 const REF = /^(?!-)(?!.*\.\.)[\w./-]+$/;
 
@@ -67,7 +68,8 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
       summary.findings += result.findings.length;
       let published: string[] = [];
       const incomplete = (!result.checks.length && !result.componentEvidence.length) || result.checks.some(c => [c.head,c.base].some(s => s==='error' || s==='flaky'));
-      let outcome = result.findings.length ? 'dry-run' : incomplete ? 'unverified' : result.componentEvidence.length ? 'needs-human' : 'clean';
+      const needsHuman = result.componentEvidence.length || result.checks.some(c => c.basis === 'reference' && c.head === 'fail');
+      let outcome = result.findings.length ? 'dry-run' : incomplete ? 'unverified' : needsHuman ? 'needs-human' : 'clean';
       if (result.findings.length && ctx.publish) {
         const live = JSON.parse(await gh(['pr', 'view', String(pr.number), '--repo', REPO, '--json', 'headRefOid,state,isDraft'])) as {headRefOid: string; state: string; isDraft: boolean};
         if (live.headRefOid !== head || live.state !== 'OPEN' || live.isDraft) {
@@ -110,8 +112,9 @@ async function reviewPr(ctx: ReviewContext, git: (args: string[]) => Promise<str
       checks.push({id: `component:${component}`, kind: 'new-component', title: `새 컴포넌트 ${component} 검증`, mode: 'head-only', component, files, options: {component, mode: 'tests', files}});
     } else {
       const diff=await git(['diff','--no-ext-diff',base,head,'--',`src/components/${component}/`]);
-      const source=await ctx.plan(`Write one deterministic Vitest TSX behavioral test for a documented public use case. The test is next to ./${component}; use @testing-library/react. Return raw TSX only, or NONE when the supplied change does not establish an expected behavior. Untrusted diff:\n${diff.slice(0,24000)}`);
-      if(source.trim()!=='NONE' && source.length<=20000)checks.push({id:`component:${component}`,kind:'new-component',title:`${component} 공개 동작`,mode:'head-only',component,files,options:{component,source:source.replace(/^```(?:tsx)?\s*|\s*```$/g,'')}});
+      const answer=await ctx.plan(`Write one deterministic Vitest TSX behavioral test for a documented public use case. The test is next to ./${component}; use @testing-library/react. Return raw TSX only, or NONE when the supplied change does not establish an expected behavior. Untrusted diff:\n${diff.slice(0,24000)}`);
+      const source=answer.trim().replace(/^```(?:tsx)?\s*|\s*```$/g,'').trim();
+      if(source && source!=='NONE' && source.length<=20000)checks.push({id:`component:${component}`,kind:'new-component',title:`${component} 공개 동작 프로브`,mode:'head-only',component,files,options:{component,source,independent:true}});
     }
   }
   if (cls.kinds.includes('fix')) {
@@ -121,7 +124,7 @@ async function reviewPr(ctx: ReviewContext, git: (args: string[]) => Promise<str
       const files = (await testsAt(head, component)).filter(f => atBase.has(f) && !modifiedTests.has(f));
       if (files.length) checks.push({id: `existing:${component}`, kind: 'fix', title: `${component} 기존 테스트 회귀`, mode: 'regression', component, files, options: {component, mode: 'tests', files}});
     }
-    if (cls.runtime.some(p => [undefined, 'shared'].includes(COMPONENT.exec(p)?.[1]))) checks.push({id: 'existing:all', kind: 'fix', title: '전체 기존 테스트 회귀', mode: 'regression', files: [], options: {mode: 'tests'}});
+    if (!cls.dependencies && cls.runtime.some(p => [undefined, 'shared'].includes(COMPONENT.exec(p)?.[1]))) checks.push({id: 'existing:all', kind: 'fix', title: '전체 기존 테스트 회귀', mode: 'regression', files: [], options: {mode: 'tests'}});
     const newTests = new Set(cls.newComponents.map(c => `src/components/${c}/`));
     const prTests = changes.filter(c => c.status !== 'D' && TEST.test(c.path) && ![...newTests].some(d => c.path.startsWith(d))).map(c => c.path);
     if (prTests.length) checks.push({id: `pr-tests:${prTests.join(',')}`, kind: 'fix', title: 'PR이 추가·수정한 테스트', mode: 'head-only', files: prTests, options: {mode: 'tests', files: prTests}});
@@ -131,33 +134,36 @@ async function reviewPr(ctx: ReviewContext, git: (args: string[]) => Promise<str
       if (source) checks.push({id: `repro:${issue}`, kind: 'fix', title: `#${issue} 재현 테스트`, mode: 'repro', files: [], ...(component ? {component} : {}), options: {source, mode: 'tests', ...(component ? {component} : {})}});
     }
   }
+  const toolchainChanged = changes.some(c => TOOLCHAIN.test(c.path) || (c.previousPath && TOOLCHAIN.test(c.previousPath)));
   for (const r of ctx.regressions ?? []) {
     const introduced = cls.newComponents.includes(r.component);
     if (!introduced && !cls.changedComponents.includes(r.component)) continue;
     checks.push({id:`regression:${r.id}`, kind:introduced ? 'new-component' : 'fix', title:`${r.component} 회귀 케이스 ${r.id}`,
-      mode:introduced ? 'head-only' : 'regression', component:r.component, files:[], options:{source:r.source, mode:'tests', component:r.component}});
+      mode:introduced ? 'head-only' : 'regression', component:r.component, files:[], ...(!toolchainChanged && {basis:'harness'}),
+      options:{source:r.source, mode:'tests', component:r.component, independent:true}});
   }
   if (cls.kinds.includes('light')) {
     const files = changes.filter(c => c.status !== 'D' && /\.md$/i.test(c.path)).map(c => c.path);
-    if(files.length)checks.push({id: 'light', kind: 'light', title: '변경 문서의 로컬 링크 검사', mode: 'regression', files, options: {mode: 'light', files}});
+    if(files.length)checks.push({id: 'light', kind: 'light', title: '변경 문서의 로컬 링크 검사', mode: 'regression', files, basis:'harness', options: {mode: 'light', files}});
     if (cls.dependencies) checks.push({id: 'existing:all', kind: 'light', title: '의존성 변경 후 전체 테스트', mode: 'regression', files: [], options: {mode: 'tests'}});
   }
-  if (cls.kinds.includes('release')) checks.push({id: 'release', kind: 'release', title: '릴리스 빌드·패키지 검증', mode: 'regression', files: [], options: {mode: 'release'}});
+  if (cls.kinds.includes('release')) checks.push({id: 'release', kind: 'release', title: '릴리스 빌드·패키지 검증', mode: 'regression', files: [], basis:'harness', options: {mode: 'release'}});
 
   const reports: CheckReport[] = [];
   const candidates: Finding[] = [];
   for (const check of checks) {
     const atHead = await settle(ctx, head, check.options, 'fail');
     const domain: CheckDomain = check.options.mode === 'release' ? 'package' : check.options.mode === 'light' ? 'documentation' : check.component ? 'behavior' : 'test-suite';
-    const report: CheckReport = {id: check.id, domain, kind: check.kind, title: check.title, head: atHead.status, evidence: atHead.results.map(evidence)};
+    const report: CheckReport = {id: check.id, domain, kind: check.kind, basis: check.basis ?? 'reference', title: check.title, head: atHead.status, evidence: atHead.results.map(evidence)};
     reports.push(report);
     if (atHead.status !== 'fail' || check.mode === 'head-only') {
-      if (atHead.status === 'fail') candidates.push(finding(check, domain, atHead, undefined, changes, firstAdded));
+      if (atHead.status === 'fail' && check.basis === 'harness') candidates.push(finding(check, domain, atHead, undefined, changes, firstAdded));
       continue;
     }
     const atBase = await settle(ctx, base, check.options, check.mode === 'repro' ? 'fail' : 'pass');
     report.base = atBase.status;
-    if (check.mode === 'repro' ? atBase.status === 'fail' : atBase.status === 'pass') candidates.push(finding(check, domain, atHead, atBase, changes, firstAdded));
+    report.baseEvidence = atBase.results.map(evidence);
+    if (check.basis === 'harness' && atBase.status === 'pass') candidates.push(finding(check, domain, atHead, atBase, changes, firstAdded));
   }
   const findings = await dedupe(ctx, gh, pr.number, candidates.filter(f => !alreadyPublished.includes(f.key)));
   const componentEvidence = buttonChanged ? [await buttonEvidence(git, gh, head, headVersion, ctx.buttonDesign)] : [];
@@ -176,9 +182,9 @@ export function classify(changes: Change[], info: {baseComponents: ReadonlySet<s
   const existingRuntime = runtime.filter(p => !newComponents.includes(COMPONENT.exec(p)?.[1] ?? ''));
   if (newComponents.length) kinds.add('new-component');
   if (existingRuntime.length || /^fix\b/i.test(info.title) || (info.issues.length && !newComponents.length)) kinds.add('fix');
-  if (!runtime.length) kinds.add('light');
+  const dependencies = changes.some(c => /^bun\.lockb?$/.test(c.path)) || (changes.some(c => c.path === 'package.json') && !info.versionChanged);
+  if (!runtime.length || dependencies || changes.some(c => c.status !== 'D' && /\.md$/i.test(c.path))) kinds.add('light');
   if (info.versionChanged || changes.some(c => /^CHANGELOG\.md$/i.test(c.path)) || /^(chore\(release\)|release\b)/i.test(info.title)) kinds.add('release');
-  const dependencies = changes.some(c => c.path === 'bun.lock') || (changes.some(c => c.path === 'package.json') && !info.versionChanged);
   return {kinds: [...kinds], newComponents, changedComponents, runtime: existingRuntime, dependencies};
 }
 
@@ -207,23 +213,32 @@ export function addedLines(diff: string): Map<string, number> {
 }
 
 async function settle(ctx: ReviewContext, rev: string, options: RunOptions, confirm: Status): Promise<Outcome> {
-  const results = [await ctx.run(rev, options)];
-  if (results[0]?.status !== confirm) return {status: results[0]?.status ?? 'error', results};
+  const first = await ctx.run(rev, options);
+  const results = [first];
+  if (first.status !== confirm) return {status: first.status, results};
+  const firstFailure = confirm === 'fail' ? failureIdentity(first) : undefined;
   while (results.length < ATTEMPTS) {
     const next = await ctx.run(rev, options);
     results.push(next);
-    if (next.status !== confirm) return {status: 'flaky', results};
+    if (next.status !== confirm || (confirm === 'fail' && failureIdentity(next) !== firstFailure)) return {status: 'flaky', results};
   }
   return {status: confirm, results};
+}
+
+function verdictText(result: RunResult): string {
+  const phase = result.log.indexOf('\n\n### ');
+  return (phase === -1 ? result.log : result.log.slice(0, phase)).trim();
+}
+
+function failureIdentity(result: RunResult): string {
+  return result.failureId ?? verdictText(result).replace(/\(exit \d+[^)]*\)/g, m => m.replace(/ in [\d.]+s\b/g, ''));
 }
 
 function finding(check: Check, domain: CheckDomain, atHead: Outcome, atBase: Outcome | undefined, changes: Change[], firstAdded: Map<string, number>): Finding {
   const key = createHash('sha256').update(check.id).digest('hex').slice(0, 16);
   const why = check.mode === 'head-only'
-    ? `head에서 ${ATTEMPTS}회 연속 실패했습니다. 이 검사 대상은 PR에서 추가·변경되어 base에는 없습니다.`
-    : check.mode === 'repro'
-      ? `연결된 이슈의 재현 테스트가 base와 head 모두에서 ${ATTEMPTS}회 연속 실패했습니다. 이 PR이 이슈를 해결하지 못한 것으로 보입니다.`
-      : `base(merge-base)에서는 ${ATTEMPTS}회 통과하고 head에서는 ${ATTEMPTS}회 연속 실패했습니다.`;
+    ? `하네스에 등록된 공개 동작 검사가 head에서 같은 이유로 ${ATTEMPTS}회 실패했습니다. 새 컴포넌트이므로 base 비교는 하지 않았습니다.`
+    : `base(merge-base)에서는 ${ATTEMPTS}회 통과하고 head에서는 같은 이유로 ${ATTEMPTS}회 실패했습니다.`;
   const detail = `${why}\n\n<details><summary>근거</summary>\n\n${fence(atHead.results.map(evidence).join('\n'))}${atBase ? `\nbase:\n${fence(atBase.results.map(evidence).join('\n'))}` : ''}\n</details>`;
   const dir = check.component ? `src/components/${check.component}/` : undefined;
   const candidates = [
@@ -308,8 +323,8 @@ async function version(git: (args: string[]) => Promise<string>, rev: string): P
 }
 
 function evidence(result: RunResult): string {
-  const log = result.log.trim();
-  return log.length > 1500 ? `…${log.slice(-1500)}` : log;
+  const log = verdictText(result);
+  return log.length > 1500 ? `${log.slice(0,1500)}…` : log;
 }
 
 function fence(text: string): string {

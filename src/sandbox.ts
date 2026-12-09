@@ -37,14 +37,30 @@ const CODEGEN = `if [ -x node_modules/.bin/panda ]; then node_modules/.bin/panda
 const TESTS = `set -u
 cd /home/bun/repo
 STEP_FAILED() { echo "harness: $1" >&2; exit ${SETUP}; }
-gen=$1; shift
+gen=$1; independent=$2; shift 2
 if [ -n "$gen" ]; then
   [ -d "$(dirname "$gen")" ] || STEP_FAILED "component directory $(dirname "$gen") does not exist"
-  cat > "$gen"
+  [ ! -e "$gen" ] && [ ! -L "$gen" ] || STEP_FAILED "reserved harness test path already exists"
+  cat > "$gen" || STEP_FAILED "could not write harness test"
 fi
 for f in "$@"; do [ -f "$f" ] || STEP_FAILED "test file $f does not exist"; done
 ${CODEGEN}
 [ -x node_modules/.bin/vitest ] || STEP_FAILED 'vitest is not installed'
+if [ "$independent" = yes ]; then
+  cat > /home/bun/out/harness.vitest.mjs <<'CONFIG' || STEP_FAILED "could not write harness config"
+export default {
+  envFile: false,
+  esbuild: { jsx: 'automatic', tsconfigRaw: {} },
+  test: {
+    environment: 'happy-dom',
+    globals: true,
+    setupFiles: ['@testing-library/jest-dom/vitest'],
+    include: ['src/components/*/*.harness.test.tsx'],
+  },
+};
+CONFIG
+  set -- --config /home/bun/out/harness.vitest.mjs "$@"
+fi
 exec node_modules/.bin/vitest run --reporter=default --reporter=json --outputFile.json=/home/bun/out/vitest.json \${gen:+"$gen"} "$@"`;
 const BUILD = `set -u
 cd /home/bun/repo
@@ -66,7 +82,7 @@ exit $code`;
 const LIGHT = 'set -eu; cd /tmp; exec bun -e "$1"';
 
 type Status = RunResult['status'];
-type Verdict = {status: Status; reason: string};
+type Verdict = {status: Status; reason: string; failureId?: string};
 interface Outcome { code: number; stdout: string; output: string; timedOut: boolean; overflow: boolean; seconds: number }
 interface Deps {
   fs: typeof Fs;
@@ -127,7 +143,7 @@ async function check(box: Sandbox, repo: string, sha: string, options: RunOption
     const gen = options.source !== undefined ? `src/components/${options.component}/${options.component}.harness.test.tsx` : '';
     const source = options.source === undefined ? undefined : new Blob([options.source]);
     const tests = await box.phase('vitest', TESTS, {
-      mounts: repoMount, args: [gen, ...(options.files ?? [])], stdin: source, timeoutMs: 15 * MINUTE, limit: 8 * MIB,
+      mounts: repoMount, args: [gen, options.independent ? 'yes' : 'no', ...(options.files ?? [])], stdin: source, timeoutMs: 15 * MINUTE, limit: 8 * MIB,
     });
     if (tests.timedOut || tests.overflow || tests.code === SETUP) return error(describe('test run', tests));
     const report = await box.phase('vitest-report', 'exec cat /home/bun/out/vitest.json', {
@@ -157,7 +173,8 @@ function validate(sha: string, options: RunOptions): string | undefined {
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) return 'sha must be a full lowercase commit id';
   const mode = options.mode ?? 'tests';
   if (!['tests', 'release', 'light'].includes(mode)) return `unknown mode ${String(mode)}`;
-  const {source, component, files} = options;
+  const {source, component, files, independent} = options;
+  if (independent && (mode !== 'tests' || source === undefined)) return 'independent config requires a harness test';
   if (mode === 'release') return source !== undefined || component !== undefined || files !== undefined ? 'release accepts no test selectors' : undefined;
   if (mode === 'light') return source !== undefined || component !== undefined || files?.some(f=>!f.endsWith('.md')||f.split('/').includes('..')) ? 'light accepts relative markdown files only' : undefined;
   if ((source !== undefined && !component) || (component !== undefined && source === undefined && !files?.length)) return 'generated source requires a component, existing tests require file selectors';
@@ -208,10 +225,10 @@ class Sandbox {
     return outcome;
   }
 
-  result({status, reason}: Verdict): RunResult {
+  result({status, reason, failureId}: Verdict): RunResult {
     const head = `${status}: ${reason}`;
     const rest = this.sections.join('\n\n');
-    return {status, log: rest ? `${head}\n\n${tail(rest, LOG_CHARS)}` : head};
+    return {status, log: rest ? `${head}\n\n${tail(rest, LOG_CHARS)}` : head, ...(failureId && {failureId})};
   }
 
   async dispose(): Promise<void> {
@@ -295,7 +312,16 @@ export function classifyVitest(report: unknown, exitCode: number): Verdict {
   const failed = tests.filter(t => t.a.status === 'failed');
   const crashed = results.filter(f => f.status === 'failed' && !(f.assertionResults ?? []).some(a => a.status === 'failed'));
   if (crashed.length) return error(`${crashed.length} test file(s) failed outside any test:\n${crashed.map(f => `- ${name(f)}: ${first(f.message)}`).join('\n')}`);
-  if (failed.length) return {status: 'fail', reason: `${failed.length} of ${tests.length} test(s) failed:\n${failed.map(t => `- ${t.file} › ${t.a.fullName ?? t.a.title}: ${first(t.a.failureMessages?.[0])}`).join('\n')}`};
+  if (failed.length) {
+    const label = (t: typeof failed[number]) => t.a.fullName ?? t.a.title ?? '?';
+    const normalize = (s: string) => clean(s).split('\n')
+      .filter(line => !/^\s+at\s/.test(line))
+      .join(' ').replace(/:_[rR]_[\da-z]+_:|:[rR][\da-z]+:|«[rR][\da-z]+»/g, '<id>').replace(/\s+/g, ' ').trim();
+    // Identity is independent of reporter ordering and of incidental stack frames.
+    const failureId = JSON.stringify(failed.map(t =>
+      JSON.stringify([t.file, label(t), (t.a.failureMessages ?? []).map(normalize).sort()])).sort());
+    return {status: 'fail', failureId, reason: `${failed.length} of ${tests.length} test(s) failed:\n${failed.map(t => `- ${t.file} › ${label(t)}: ${first(t.a.failureMessages?.[0])}`).join('\n')}`};
+  }
   if (!tests.length) return error('vitest ran no tests');
   if (exitCode !== 0) return error(`vitest exited ${exitCode} although no test failed (unhandled error or threshold)`);
   const passed = tests.filter(t => t.a.status === 'passed').length;

@@ -6,6 +6,7 @@ import {dirname, join} from 'node:path';
 import {classify, parseNameStatus, review, type Exec} from './review';
 import {regressions as loadRegressions, type Regression} from './regressions';
 import {loadButtonDesignRecord} from './button-evidence';
+import {run} from './sandbox';
 import type {ReviewContext, RunOptions, RunResult} from './types';
 
 type Status = RunResult['status'];
@@ -29,7 +30,7 @@ function put(dir: string, files: Record<string, string>) {
 }
 
 /** origin with main + refs/pull/7/head (modifies Button, adds Chip), cloned as the review checkout. */
-function fixture(prFiles?: Record<string,string>) {
+function fixture(prFiles?: Record<string,string>, withVitest = false) {
   const root = mkdtempSync(join(tmpdir(), 'daleui-review-'));
   roots.push(root);
   const origin = join(root, 'origin');
@@ -37,9 +38,17 @@ function fixture(prFiles?: Record<string,string>) {
   put(origin, {
     'package.json': '{"name":"daleui","version":"1.0.0"}\n',
     'src/index.ts': 'export * from "./components/Button/Button";\n',
+    'README.md': '[intro](#intro)\n\n## Intro\n',
     'src/components/Button/Button.tsx': 'export function Button() {\n  return null;\n}\n',
     'src/components/Button/Button.test.tsx': 'test("버튼", () => {});\n',
   });
+  if (withVitest) {
+    put(origin, {'package.json': JSON.stringify({name:'daleui', version:'1.0.0', devDependencies:{
+      vitest:'4.1.12', 'happy-dom':'20.10.6', '@testing-library/jest-dom':'6.9.1',
+    }})});
+    const install = Bun.spawnSync(['bun', 'install', '--lockfile-only', '--ignore-scripts'], {cwd:origin, timeout:60_000});
+    if (install.exitCode !== 0) throw Error(install.stderr.toString());
+  }
   git(origin, 'add', '.');
   git(origin, 'commit', '-q', '-m', 'base');
   const base = git(origin, 'rev-parse', 'HEAD');
@@ -58,7 +67,7 @@ function fixture(prFiles?: Record<string,string>) {
   return {repo: join(root, 'work'), origin, base, head};
 }
 
-function harness(opts: {repo: string; head: string; publish: boolean; decide: (call: Call, attempt: number) => Status; commitStatus?: unknown; liveHead?: string; prior?: {inline?: string[]; conversation?: string[]}; rejectInline?: boolean; issues?: number[]; regressions?: Regression[]}) {
+function harness(opts: {repo: string; head: string; publish: boolean; decide: (call: Call, attempt: number) => Status | RunResult; commitStatus?: unknown; liveHead?: string; prior?: {inline?: string[]; conversation?: string[]}; rejectInline?: boolean; issues?: number[]; regressions?: Regression[]}) {
   const posts: Review[] = [], conversation: string[] = [], ghCalls: string[] = [], calls: Call[] = [], reports: Record<string, unknown>[] = [];
   const exec: Exec = async (exe, args, input) => {
     if (exe === 'git') return git(args[1] ?? '.', ...args.slice(2));
@@ -96,19 +105,20 @@ function harness(opts: {repo: string; head: string; publish: boolean; decide: (c
       const attempt = seen.get(id) ?? 0;
       seen.set(id, attempt + 1);
       calls.push(call);
-      return {status: opts.decide(call, attempt), log: `${call.component ?? 'all'}@${rev.slice(0, 7)}`};
+      const result = opts.decide(call, attempt);
+      return typeof result === 'string' ? {status:result, log:`${call.component ?? 'all'}@${rev.slice(0, 7)}`} : result;
     },
   });
   return {exec, ctx, posts, conversation, ghCalls, calls, reports};
 }
 
+const approved: Regression[] = [{component:'Button', id:'Button/pressed.test.tsx', source:'test("승인된 동작", () => {});'}];
+
 test('재현 가능한 회귀는 COMMENT 리뷰 하나와 변경 라인 코멘트로 게시하고, 이전 리뷰와 중복되면 다시 게시하지 않는다', async () => {
   const {repo, base, head} = fixture();
   const decide = (call: Call): Status =>
-    call.source === undefined && call.component === 'Button' ? (call.rev === head ? 'fail' : 'pass')
-      : call.source !== undefined ? (call.rev === head ? 'pass' : 'fail')
-        : 'pass';
-  const h = harness({repo, head, publish: true, issues: [12], decide});
+    call.independent && call.rev === head ? 'fail' : 'pass';
+  const h = harness({repo, head, publish: true, issues: [12], decide, regressions:approved});
   const state: Record<string, unknown> = {};
   expect(await review(h.ctx(state), h.exec)).toEqual({open: 1, reviewed: 1, skipped: 0, findings: 1, published: 1});
 
@@ -123,15 +133,15 @@ test('재현 가능한 회귀는 COMMENT 리뷰 하나와 변경 라인 코멘�
   expect(h.reports.at(-1)?.kinds).toEqual(['new-component', 'fix']);
   // New component: head only, never compared against base.
   expect(h.calls.filter(c => c.component === 'Chip').map(c => c.rev)).toEqual([head]);
-  // Regression confirmed twice on each side; the issue repro passing at head needs no base run.
-  expect(h.calls.filter(c => c.component === 'Button' && c.source === undefined).map(c => c.rev)).toEqual([head, head, base, base]);
-  expect(h.calls.filter(c => c.source !== undefined).map(c => [c.rev, c.source?.includes('재현')])).toEqual([[head, true]]);
+  expect(h.calls.filter(c => c.component === 'Button' && c.source === undefined).map(c => c.rev)).toEqual([head]);
+  expect(h.calls.filter(c => c.independent).map(c => c.rev)).toEqual([head, head, base, base]);
+  expect(h.calls.filter(c => c.source !== undefined && !c.independent).map(c => c.rev)).toEqual([head]);
 
   const runs = h.calls.length;
   expect(await review(h.ctx(state), h.exec)).toMatchObject({reviewed: 0, skipped: 1, published: 0});
   expect(h.calls).toHaveLength(runs);
 
-  const again = harness({repo, head, publish: true, issues: [12], prior: {inline: [posted!.comments[0]!.body]}, decide});
+  const again = harness({repo, head, publish: true, issues: [12], prior: {inline: [posted!.comments[0]!.body]}, decide, regressions:approved});
   expect(await review(again.ctx({}), again.exec)).toMatchObject({findings: 0, published: 0});
   expect(again.posts).toHaveLength(0);
 });
@@ -140,12 +150,13 @@ test('라인이 없는 지적만 개별 PR 대화 코멘트로 게시한다', as
   const {repo, head} = fixture({
     'src/index.ts': 'export const x = 1;\n',
     'src/components/Button/Button.tsx': 'export const Button = () => 1;\n',
+    'README.md': '[intro](#intro)\n',
   });
-  const h = harness({repo, head, publish:true, decide:call => call.rev === head ? 'fail' : 'pass'});
+  const h = harness({repo, head, publish:true, regressions:approved, decide:call => call.rev === head ? 'fail' : 'pass'});
   expect(await review(h.ctx({}), h.exec)).toMatchObject({findings:2, published:1});
   expect(h.posts[0]?.comments.map(c => c.path)).toEqual(['src/components/Button/Button.tsx']);
   expect(h.conversation).toHaveLength(1);
-  expect(h.conversation[0]).toContain('전체 기존 테스트 회귀');
+  expect(h.conversation[0]).toContain('변경 문서의 로컬 링크 검사');
   expect(h.conversation[0]).toContain('👎');
   const marker = h.conversation[0]!.slice(h.conversation[0]!.lastIndexOf('<!--'));
   expect(h.posts[0]?.body).not.toContain(marker);
@@ -153,7 +164,9 @@ test('라인이 없는 지적만 개별 PR 대화 코멘트로 게시한다', as
 
 test('422 뒤 일부 지적만 게시되면 재실행은 아직 없는 코멘트만 게시한다', async () => {
   const {repo, head} = fixture();
-  const opts = {repo, head, publish:true, rejectInline:true, decide:(call: Call): Status => call.rev === head ? 'fail' : 'pass'};
+  const opts = {repo, head, publish:true, rejectInline:true, regressions:[
+    {component:'Chip', id:'Chip/label.test.tsx', source:'test("칩 레이블", () => {});'}, ...approved,
+  ], decide:(call: Call): Status => call.rev === head ? 'fail' : 'pass'};
   const h = harness(opts);
   const state = {};
   await review(h.ctx(state), async (exe, args, input) => {
@@ -162,26 +175,32 @@ test('422 뒤 일부 지적만 게시되면 재실행은 아직 없는 코멘트
   });
   expect(h.reports.at(-1)?.outcome).toBe('error');
   expect(h.conversation).toHaveLength(1);
-  expect(h.conversation[0]).toContain('Chip 검증');
+  expect(h.conversation[0]).toContain('Chip 회귀 케이스');
   const retry = harness({...opts, prior:{conversation:h.conversation}});
   expect(await review(retry.ctx(state), retry.exec)).toMatchObject({findings:1, published:1});
   expect(retry.conversation).toHaveLength(1);
-  expect(retry.conversation[0]).toContain('Button 기존 테스트 회귀');
+  expect(retry.conversation[0]).toContain('Button 회귀 케이스');
   expect(retry.conversation[0]).toContain('👍');
 });
 
-test('불안정·인프라 오류·기존 실패는 지적하지 않고, 이슈가 head에서도 재현되면 지적한다', async () => {
+test('원인이 달라지는 실패와 모델이 만든 이슈 재현은 게시하지 않는다', async () => {
   const {repo, head} = fixture();
-  const h = harness({repo, head, publish: true, issues: [12], decide: (call, attempt) =>
-    call.component === 'Chip' ? 'error'
-      : call.source === undefined ? (call.rev === head ? (attempt === 0 ? 'fail' : 'pass') : 'pass')
-        : 'fail'});
+  const h = harness({repo, head, publish: true, issues: [12], regressions:approved, decide: (call, attempt) => {
+    if (call.component === 'Chip') return 'error';
+    if (call.independent) return {status:'fail', failureId:attempt ? 'expected disabled attribute' : 'radio role not found',
+      log:attempt ? 'fail: expected disabled attribute' : 'fail: radio role not found'};
+    return call.source ? 'fail' : 'pass';
+  }});
   const state: Record<string, unknown> = {};
-  expect(await review(h.ctx(state), h.exec)).toMatchObject({findings: 1, published: 1});
-  expect(h.reports.at(-1)?.checks).toMatchObject([{id: 'component:Chip', head: 'error'}, {id: 'existing:Button', head: 'flaky'}, {id: 'repro:12', head: 'fail', base: 'fail'}]);
-  expect(h.posts[0]?.comments[0]?.body).toContain('#12 재현 테스트');
+  expect(await review(h.ctx(state), h.exec)).toMatchObject({findings:0, published:0});
+  expect(h.reports.at(-1)?.checks).toMatchObject([
+    {id:'component:Chip', head:'error'}, {id:'existing:Button', head:'pass'},
+    {id:'repro:12', basis:'reference', head:'fail', base:'fail'},
+    {id:'regression:Button/pressed.test.tsx', head:'flaky', evidence:['fail: radio role not found', 'fail: expected disabled attribute']},
+  ]);
+  expect(h.posts).toHaveLength(0);
 
-  const preexisting = harness({repo, head, publish: true, decide: call => call.component === 'Button' ? 'fail' : 'pass'});
+  const preexisting = harness({repo, head, publish: true, regressions:approved, decide: call => call.component === 'Button' ? 'fail' : 'pass'});
   expect(await review(preexisting.ctx({}), preexisting.exec)).toMatchObject({findings: 0, published: 0});
   expect(preexisting.posts).toHaveLength(0);
 });
@@ -192,11 +211,11 @@ test('publish가 없거나 head가 바뀌면 쓰기 요청을 보내지 않고, 
   const regressions = [{component: 'Button', id: 'Button/pressed.test.tsx', source: 'test("눌림", () => {});'}];
   const dry = harness({repo, head, publish: false, decide, regressions});
   const state: Record<string, unknown> = {};
-  expect(await review(dry.ctx(state), dry.exec)).toMatchObject({findings: 2, published: 0});
+  expect(await review(dry.ctx(state), dry.exec)).toMatchObject({findings: 1, published: 0});
   expect(dry.ghCalls.filter(a => a.includes('POST') || a.startsWith('pr view'))).toEqual([]);
   expect(dry.reports.at(-1)).toMatchObject({outcome: 'dry-run', checks: [{id: 'component:Chip'}, {id: 'existing:Button'}, {id: 'regression:Button/pressed.test.tsx', head: 'fail', base: 'pass'}]});
 
-  const moved = harness({repo, head, publish: true, liveHead: 'f'.repeat(40), decide});
+  const moved = harness({repo, head, publish: true, liveHead: 'f'.repeat(40), decide, regressions});
   expect(await review(moved.ctx(state), moved.exec)).toMatchObject({findings: 1, published: 0});
   expect(moved.posts).toHaveLength(0);
   expect(moved.reports.at(-1)?.outcome).toBe('unstable');
@@ -266,3 +285,47 @@ test('새 컴포넌트의 등록된 회귀 케이스는 head에서만 판정하�
   expect(h.reports.at(-1)).toMatchObject({componentEvidence:[],checks:[{id:'component:Chip',head:'pass'},
     {id:'regression:Chip/label.test.tsx',domain:'behavior',head:'fail'}],findings:[{domain:'behavior'}]});
 });
+
+test('PR 테스트 실패와 러너 의존성이 바뀐 승인 검사 실패는 참고로만 남긴다', async () => {
+  const {repo, head} = fixture({
+    'src/components/Button/Button.tsx':'export const Button = () => 1;',
+    'src/components/Button/Button.test.tsx':'test("수정된 테스트", () => {});',
+    'package.json':'{"name":"daleui","version":"1.0.0","devDependencies":{"vitest":"4.1.12"}}',
+  });
+  const h = harness({repo, head, publish:true, regressions:approved, decide:call => call.rev === head ? 'fail' : 'pass'});
+  expect(await review(h.ctx({}), h.exec)).toMatchObject({findings:0, published:0});
+  expect(h.reports.at(-1)).toMatchObject({outcome:'needs-human', checks:[
+    {id:'pr-tests:src/components/Button/Button.test.tsx', basis:'reference', head:'fail'},
+    {id:'regression:Button/pressed.test.tsx', basis:'reference', head:'fail', base:'pass'},
+    {id:'existing:all', basis:'reference', head:'fail'},
+  ]});
+  expect(h.posts).toHaveLength(0);
+});
+
+test.skipIf(process.env.DALEUI_DOCKER_SMOKE !== '1')('테스트 없는 신규 컴포넌트의 프로브가 Docker에서 실제로 실행된다', async () => {
+  const {repo, head} = fixture({
+    'src/components/Chip/Chip.tsx':'export const label = "Chip";',
+    'vitest.config.mjs':'export default {test:{include:["never-match.test.ts"]}};',
+  }, true);
+  const h = harness({repo, head, publish:true, decide:() => 'error'});
+  const ctx = h.ctx({});
+  const revs: string[] = [];
+  ctx.plan = async () => `import { test, expect } from "vitest";
+    import { label } from "./Chip";
+    test("레이블을 렌더링한다", () => {
+      document.body.innerHTML = '<button>' + label + '</button>';
+      expect(document.querySelector('button')).toBeInTheDocument();
+    });
+    test("틀린 레이블을 거절한다", () => { expect(label).toBe("Wrong"); });`;
+  ctx.run = (rev, options) => { revs.push(rev); return run(repo, rev, options); };
+  expect(await review(ctx, h.exec)).toMatchObject({findings:0, published:0});
+  expect(revs).toEqual([head, head]);
+  const report = h.reports.at(-1);
+  expect(report).toMatchObject({outcome:'needs-human', checks:[{id:'component:Chip', basis:'reference', head:'fail'}]});
+  const checks = report?.checks as {evidence:string[]}[];
+  for (const log of checks[0]!.evidence) {
+    expect(log).toContain('1 of 2 test(s) failed');
+    expect(log).toContain('틀린 레이블을 거절한다');
+    expect(log).not.toContain('레이블을 렌더링한다:');
+  }
+}, 180_000);
