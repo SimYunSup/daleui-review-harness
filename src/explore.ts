@@ -35,11 +35,14 @@ const SPECTRUM: UpstreamSource = { system: "React Spectrum", repo: "adobe/react-
 const PRIMER: UpstreamSource = { system: "Primer React", repo: "primer/react", branch: "main", license: "MIT" };
 const MATERIAL: UpstreamSource = { system: "Material UI", repo: "mui/material-ui", branch: "master", license: "MIT" };
 const CARBON: UpstreamSource = { system: "IBM Carbon", repo: "carbon-design-system/carbon", branch: "main", license: "Apache-2.0" };
+const ANT_DESIGN: UpstreamSource = { system: "Ant Design", repo: "ant-design/ant-design", branch: "master", license: "MIT" };
+const MANTINE: UpstreamSource = { system: "Mantine", repo: "mantinedev/mantine", branch: "master", license: "MIT" };
 
 const upstreamFile = (source: UpstreamSource, path: string): UpstreamFile => ({ ...source, path });
 const SPECTRUM_TEST = "packages/@adobe/react-spectrum/test";
 const MATERIAL_SRC = "packages/mui-material/src";
 const CARBON_COMPONENTS = "packages/react/src/components";
+const MANTINE_COMPONENTS = "packages/@mantine/core/src/components";
 
 /** Allowlisted upstream test paths per DaleUI component. */
 const UPSTREAM: Readonly<Record<string, readonly UpstreamFile[]>> = {
@@ -52,6 +55,7 @@ const UPSTREAM: Readonly<Record<string, readonly UpstreamFile[]>> = {
     upstreamFile(PRIMER, "packages/react/src/Button/__tests__/Button.test.tsx"),
     upstreamFile(SPECTRUM, `${SPECTRUM_TEST}/button/Button.test.js`),
   ],
+  Card: [upstreamFile(ANT_DESIGN, "components/card/__tests__/index.test.tsx")],
   Checkbox: [
     upstreamFile(PRIMER, "packages/react/src/Checkbox/Checkbox.test.tsx"),
     upstreamFile(SPECTRUM, `${SPECTRUM_TEST}/checkbox/Checkbox.test.js`),
@@ -66,12 +70,18 @@ const UPSTREAM: Readonly<Record<string, readonly UpstreamFile[]>> = {
     upstreamFile(MATERIAL, `${MATERIAL_SRC}/Divider/Divider.test.js`),
   ],
   Heading: [upstreamFile(PRIMER, "packages/react/src/Heading/__tests__/Heading.test.tsx")],
-  Label: [upstreamFile(MATERIAL, `${MATERIAL_SRC}/FormLabel/FormLabel.test.js`)],
+  Label: [
+    upstreamFile(MATERIAL, `${MATERIAL_SRC}/FormLabel/FormLabel.test.js`),
+    upstreamFile(MANTINE, `${MANTINE_COMPONENTS}/Input/InputLabel/InputLabel.test.tsx`),
+  ],
   Link: [
     upstreamFile(PRIMER, "packages/react/src/Link/__tests__/Link.test.tsx"),
     upstreamFile(SPECTRUM, `${SPECTRUM_TEST}/link/Link.test.js`),
   ],
-  PasswordInput: [upstreamFile(CARBON, `${CARBON_COMPONENTS}/TextInput/__tests__/PasswordInput-test.tsx`)],
+  PasswordInput: [
+    upstreamFile(CARBON, `${CARBON_COMPONENTS}/TextInput/__tests__/PasswordInput-test.tsx`),
+    upstreamFile(MANTINE, `${MANTINE_COMPONENTS}/PasswordInput/PasswordInput.test.tsx`),
+  ],
   RadioGroup: [
     upstreamFile(PRIMER, "packages/react/src/RadioGroup/RadioGroup.test.tsx"),
     upstreamFile(SPECTRUM, `${SPECTRUM_TEST}/radio/Radio.test.js`),
@@ -83,6 +93,7 @@ const UPSTREAM: Readonly<Record<string, readonly UpstreamFile[]>> = {
   ],
   Skeleton: [upstreamFile(PRIMER, "packages/react/src/Skeleton/__tests__/SkeletonBox.test.tsx")],
   Spinner: [upstreamFile(PRIMER, "packages/react/src/Spinner/Spinner.test.tsx")],
+  Tag: [upstreamFile(ANT_DESIGN, "components/tag/__tests__/index.test.tsx")],
   TextInput: [
     upstreamFile(PRIMER, "packages/react/src/TextInput/TextInput.test.tsx"),
     upstreamFile(SPECTRUM, `${SPECTRUM_TEST}/textfield/TextField.test.js`),

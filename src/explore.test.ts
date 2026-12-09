@@ -55,7 +55,7 @@ function offline(
   fetchSpy.mockImplementation((async (input: string | URL | Request) => {
     const url = new URL(String(input));
     const path = decodeURIComponent(url.pathname);
-    const branch = path.startsWith("/repos/mui/material-ui/") ? "master" : "main";
+    const branch = /^\/repos\/(?:mui\/material-ui|ant-design\/ant-design|mantinedev\/mantine)\//.test(path) ? "master" : "main";
     if (path.endsWith(`/git/ref/heads/${branch}`)) return Response.json({ object: { type: "commit", sha: commit } });
     if (url.searchParams.get("ref") !== commit) return new Response("wrong ref", { status: 400 });
     if (path.endsWith("/license")) {
@@ -124,7 +124,7 @@ test("커밋된 git 객체만 읽고 같은 sha에서도 컴포넌트를 순환�
   expect(h.prompts.find(p => componentOf(p) === "Checkbox")).toContain("SHARED_FIELD_PROPS");
   expect([first, second, third].flatMap(s => s.components)).not.toContain("Zeta");
   for (const [input, init] of fetchSpy.mock.calls) {
-    expect(String(input)).toMatch(/^https:\/\/api\.github\.com\/repos\/(?:primer\/react|adobe\/react-spectrum|mui\/material-ui|carbon-design-system\/carbon)\//);
+    expect(String(input)).toMatch(/^https:\/\/api\.github\.com\/repos\/(?:primer\/react|adobe\/react-spectrum|mui\/material-ui|carbon-design-system\/carbon|mantinedev\/mantine)\//);
     expect(init?.method ?? "GET").toBe("GET");
   }
   const upstreamUrls = fetchSpy.mock.calls.map(([input]) => String(input));
@@ -288,4 +288,30 @@ test("같은 컴포넌트의 모든 업스트림을 한 번에 검증하고 다�
       expect(urls.filter(url => url.includes(`/${repo}/contents/`) && url.endsWith(`?ref=${commit}`))).toHaveLength(2);
     }
   }
+});
+
+test("추가된 스타일드 시스템의 태그·레이블 사례를 고정된 커밋에서 가져온다", async () => {
+  offline({
+    "ant-design/ant-design/components/tag/__tests__/index.test.tsx": { text: "it('renders a tag label', () => {});" },
+    "mantinedev/mantine/packages/@mantine/core/src/components/Input/InputLabel/InputLabel.test.tsx": { text: "it('renders a label element', () => {});" },
+  });
+  put("src/components/Tag/Tag.tsx", "export function Tag() { return <span>TAG</span>; }\n");
+  git("add", "src/components/Tag/Tag.tsx");
+  git("commit", "-q", "-m", "add styled tag fixture");
+  const h = harness({
+    state: { explore: { cursor: 2 } },
+    plan: prompt => {
+      const name = componentOf(prompt);
+      if (!prompt.includes("Adapt one behavior")) return cases();
+      if (name === "Label") return cases({ behavior: "label 요소 렌더링", source: testFile("Label", "label 요소 렌더링", 'expect(document.querySelector("label")).toBeInTheDocument();') });
+      if (name === "Tag") return cases({ behavior: "태그 본문 렌더링", source: testFile("Tag", "태그 본문 렌더링", 'expect(document.querySelector("span")).toHaveTextContent("TAG");') });
+      return cases();
+    },
+    run: () => passLog,
+  });
+  await explore({ ...h.ctx, sha: git("rev-parse", "HEAD") });
+  expect(h.cases().filter(r => r.classification === "passed")).toMatchObject([
+    { component: "Label", origin: "adapted", provenance: { system: "Mantine", branch: "master", commit: FIXTURE_COMMIT } },
+    { component: "Tag", origin: "adapted", provenance: { system: "Ant Design", branch: "master", commit: FIXTURE_COMMIT } },
+  ]);
 });
