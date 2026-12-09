@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="284" viewBox="0 0 900 284" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="349" viewBox="0 0 900 349" role="img" aria-labelledby="title desc">
   <title id="title">실행 모드와 작업 주기</title>
-  <desc id="desc">off, read, comment 모드가 활성화하는 작업과 각 작업의 대기 시간.</desc>
+  <desc id="desc">off, read, comment 모드별 PR 작업과 대기 시간. 스킬 회귀 평가는 PR 모드와 독립적으로 기본 활성화되며 24시간마다 한 번 실행됩니다.</desc>
   <style>
     :root { color-scheme: light dark }
     text { font: 16px system-ui, sans-serif; fill: var(--fg, currentColor) }
@@ -21,16 +21,19 @@
   </defs>
 
   <text x="24" y="45" class="title">DaleUI 리뷰 하네스</text>
-  <text x="24" y="73" class="note">모드 → 대상 커밋과 변경 수집 → 검증 또는 교정 → 증거 저장·게시</text>
+  <text x="24" y="73" class="note">대상 커밋 고정 → 검증·교정·평가 → 증거 저장</text>
   <g transform="translate(0 102)">
     <rect x="290" width="320" height="50"/>
     <text x="450" y="22" class="center label">서비스 시작 · DALEUI_PR_MODE</text>
-    <text x="450" y="41" class="center note">작업별 즉시 실행 → 종료 후 대기 → 반복</text>
+    <text x="450" y="41" class="center note">작업별 확인 → 대기 → 반복</text>
     <path class="edge" d="M450 50v13H160v15"/><path class="edge" d="M450 50v28"/><path class="edge" d="M450 50v13h290v15"/>
     <rect x="24" y="79" width="272" height="62"/><rect x="314" y="79" width="272" height="62"/><rect x="604" y="79" width="272" height="62"/>
-    <text x="160" y="103" class="center label">off · 기본</text><text x="160" y="126" class="center note">컴포넌트 탐색만 실행</text>
+    <text x="160" y="103" class="center label">off · 기본</text><text x="160" y="126" class="center note">컴포넌트 탐색 · PR 작업 없음</text>
     <text x="450" y="103" class="center label">read</text><text x="450" y="126" class="center note">탐색 + 두 PR 작업 · GitHub 쓰기 없음</text>
     <text x="740" y="103" class="center label">comment</text><text x="740" y="126" class="center note">탐색 + 두 PR 작업 · 코드 지적만 게시</text>
     <text x="450" y="166" class="center note">종료 후 대기: 탐색 60분 · 활성화된 두 PR 작업은 각각 15분</text>
+    <rect class="result" x="24" y="183" width="852" height="56"/>
+    <text x="450" y="205" class="center label">스킬 회귀 평가 · PR 모드와 별개로 기본 활성화</text>
+    <text x="450" y="225" class="center note">시작 시·매시간 확인 → 24시간마다 1회 평가 · DALEUI_SKILL_EVAL=0으로 끔</text>
   </g>
 </svg>

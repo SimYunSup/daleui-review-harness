@@ -6,17 +6,21 @@ import {review} from './review';
 import {regressions} from './regressions';
 import {loadButtonDesignRecord} from './button-evidence';
 import {run} from './sandbox';
+import {scheduledSkillEval} from './skill-eval';
 import type {RunOptions} from './types';
 
-interface Policy {mode:'off'|'read'|'comment'}
+interface Policy {mode:'off'|'read'|'comment'; skillEval:boolean}
 export function policy(env:Readonly<Record<string,string|undefined>>):Policy{
   const mode=env.DALEUI_PR_MODE??'off';
   if(mode!=='off'&&mode!=='read'&&mode!=='comment')throw Error('DALEUI_PR_MODE must be off, read or comment');
-  return {mode};
+  const skillEval=env.DALEUI_SKILL_EVAL??'1';
+  if(skillEval!=='0'&&skillEval!=='1')throw Error('DALEUI_SKILL_EVAL must be 0 or 1');
+  return {mode,skillEval:skillEval==='1'};
 }
-export function schedules(config:Policy,jobs:{explore:()=>Promise<unknown>;review:(publish:boolean)=>Promise<unknown>}){
+export function schedules(config:Policy,jobs:{explore:()=>Promise<unknown>;review:(publish:boolean)=>Promise<unknown>;skillEval:()=>Promise<unknown>}){
   const tasks=[{name:'explore',minutes:60,run:jobs.explore}];
   if(config.mode!=='off')tasks.push({name:'review',minutes:15,run:()=>jobs.review(config.mode==='comment')});
+  if(config.skillEval)tasks.push({name:'skill-eval',minutes:60,run:jobs.skillEval});
   return tasks;
 }
 if(import.meta.main){
@@ -30,6 +34,11 @@ if(import.meta.main){
       return explore({...common,...ctx,sha});
     }),
     review:publish=>withState(dir,'review',ctx=>review({...common,...ctx,publish,regressions:regressions(join(root,'cases')),buttonDesign:loadButtonDesignRecord(process.env.DALEUI_BUTTON_DESIGN_RECORD)})),
+    skillEval:async()=>{
+      const evalDir=join(dir,'evals');
+      const result=await withState(evalDir,'review',ctx=>scheduledSkillEval(ctx,{repo,dir:evalDir}));
+      if(result && result.outcome!=='pass') console.error(`skill-eval: ${result.outcome}: ${result.output}`);
+    },
   });
   if(config.mode!=='off')jobs.push({name:'docs-review',minutes:15,run:()=>withState(join(dir,'docs'),'review',ctx=>reviewDocs(ctx))});
   await Promise.all(jobs.map(async job=>{for(;;){

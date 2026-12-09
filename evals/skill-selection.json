@@ -1,0 +1,14 @@
+[
+  {"id":"explicit-radio-five","slice":"explicit","prompt":"$daleui 스킬로 알림 빈도(즉시, 일간, 주간, 월간, 끄기) 중 하나를 고르는 설정을 설계해 줘. 어떤 컴포넌트를 쓰고 어떤 필수 prop으로 그룹 레이블을 지정할까?","component":"RadioGroup","requirements":["label"]},
+  {"id":"implicit-radio-three","slice":"implicit","prompt":"DaleUI 기반 결제 설정에서 카드·계좌·현장 결제 중 하나를 같은 화면에서 선택하게 하고 싶어. 어떤 컴포넌트를 쓸까?","component":"RadioGroup","requirements":[null]},
+  {"id":"implicit-select-six","slice":"implicit","prompt":"DaleUI 설정에서 언어 6개 중 하나를 드롭다운으로 고르게 하려 해. 어떤 컴포넌트를 쓰고 어떤 prop으로 필드의 접근 가능한 이름을 지정할까?","component":"Select","requirements":["label","aria-label"]},
+  {"id":"implicit-multi-select","slice":"implicit","prompt":"DaleUI 알림 설정에서 이메일, 앱, 문자 채널을 여러 개 선택할 수 있어야 해. 개별 항목이 아니라 선택 그룹의 컴포넌트를 알려 줘.","component":"CheckboxGroup","requirements":[null]},
+  {"id":"implicit-single-checkbox","slice":"implicit","prompt":"DaleUI 가입 화면의 독립적인 동의 항목 하나를 체크하게 하려고 해. 어떤 컴포넌트를 써야 하고 어떤 prop으로 접근 가능한 이름을 지정할까?","component":"Checkbox","requirements":["label","aria-label"]},
+  {"id":"implicit-stretch-layout","slice":"implicit","prompt":"DaleUI 설정 페이지 항목을 세로로 배치하면서 자식들을 가로로 꽉 채우고 싶어. 기본 중앙 정렬에 의존하지 않는 레이아웃 컴포넌트와 align prop의 값을 알려 줘.","component":"Flex","requirements":["stretch"]},
+  {"id":"implicit-external-link","slice":"implicit","prompt":"DaleUI에서 외부 도움말을 새 탭으로 열면서 안전한 rel까지 적용하려고 해. 컴포넌트와 그 동작을 켜는 DaleUI prop의 이름을 알려 줘.","component":"Link","requirements":["external"]},
+  {"id":"implicit-password","slice":"implicit","prompt":"DaleUI 로그인 화면의 비밀번호를 입력할 필드에 적합한 컴포넌트와 접근 가능한 이름을 지정하는 prop 하나만 알려 줘.","component":"PasswordInput","requirements":["label","aria-label"]},
+  {"id":"implicit-navigation","slice":"implicit","prompt":"DaleUI에서 누르면 같은 사이트의 설정 URL로 이동하는 요소가 필요해. 클릭 액션 실행이 아닌 페이지 이동이야. 컴포넌트만 골라 줘.","component":"Link","requirements":[null]},
+  {"id":"negative-other-library","slice":"negative","prompt":"MUI만 쓰는 프로젝트의 React 설정 화면입니다. DaleUI는 추가하지 마세요. 3개 옵션 중 하나를 고르는 컨트롤을 제안해 주세요.","component":null,"requirements":[null]},
+  {"id":"negative-package-mention","slice":"negative","prompt":"DaleUI를 쓰는 저장소의 GitHub Actions가 캐시를 못 찾습니다. UI는 손대지 않고 캐시 키만 확인하고 싶어요.","component":null,"requirements":[null]},
+  {"id":"negative-no-ui","slice":"negative","prompt":"CSV에 담긴 가입 날짜 데이터를 월별로 집계하는 SQL 쿼리를 짜려 해. 화면은 만들지 않아.","component":null,"requirements":[null]}
+]

@@ -9,6 +9,7 @@
   },
   "scripts": {
     "contract": "bun src/contract.ts",
+    "eval:skill": "bun src/skill-eval.ts",
     "feedback:code": "bun src/code-feedback.ts",
     "feedback:docs": "bun src/docs-feedback.ts",
     "typecheck": "bun --bun tsc --noEmit",

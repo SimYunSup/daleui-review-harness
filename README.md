@@ -1,12 +1,12 @@
 # DaleUI 리뷰 하네스
 
-[DaleUI](https://github.com/DaleStudy/daleui)의 컴포넌트를 테스트하고, [문서 사이트](https://github.com/DaleStudy/daleui.com)의 PR에서 한국어 교정이 필요한 대목을 찾습니다.
+[DaleUI](https://github.com/DaleStudy/daleui)의 컴포넌트 동작과 스킬 문서를 평가하고, [문서 사이트](https://github.com/DaleStudy/daleui.com)의 PR에서 한국어 교정이 필요한 대목을 찾습니다.
 
 ## 동작 방식
 
 ### 실행 모드와 작업 주기
 
-![off, read, comment 모드에서 실행되는 작업과 대기 주기](docs/scheduling.svg)
+![PR 모드별 작업과 대기 주기, PR 모드와 독립적으로 기본 활성화되는 24시간 스킬 회귀 평가](docs/scheduling.svg)
 
 ### 01. 컴포넌트 탐색
 
@@ -26,7 +26,11 @@
 
 ![한국어 본문 선별, 원문 대조, 교정안 저장과 평가](docs/docs-review.svg)
 
-### 04. 공통 Docker 검증
+### 04. 스킬 회귀 평가
+
+최신 DaleUI 커밋을 고정한 뒤 한국어 사례 12개를 자료 없음, `llms.txt`, `SKILL.md` 조건에서 비교합니다. 컴포넌트와 prop을 규칙으로 채점하고 사례별 원응답과 판정을 저장합니다. 기본으로 하루 한 번 실행하며 PR에 게시하지 않습니다. [실행 방법과 결과 확인](#daleui-스킬-회귀-평가)
+
+### 05. 공통 Docker 검증
 
 ![커밋 스냅샷에서 링크·테스트·패키지 검사를 실행하는 격리 단계](docs/sandbox.svg)
 
@@ -54,7 +58,7 @@ bun install --frozen-lockfile
 
 ### 3. 게시 없이 첫 실행
 
-아래 명령은 컴포넌트를 탐색하고 코드·문서 PR을 검토하지만 GitHub에 쓰지 않습니다.
+아래 명령은 컴포넌트를 탐색하고 코드·문서 PR을 검토하며 스킬 회귀 평가를 실행하지만 GitHub에 쓰지 않습니다.
 
 ```sh
 DALEUI_PR_MODE=read bun src/service.ts
@@ -67,7 +71,7 @@ $env:DALEUI_PR_MODE = 'read'
 bun src/service.ts
 ```
 
-서비스는 포그라운드에서 실행됩니다. 작업은 시작할 때 한 번 실행되고 각 작업의 대기 시간이 지나면 다시 실행됩니다. 중지하려면 `Ctrl+C`를 누릅니다. `off`는 탐색만 실행하며, `comment`는 검증된 코드 지적을 실제 PR에 게시합니다. 문서 교정안은 어느 모드에서도 게시하지 않습니다.
+서비스는 포그라운드에서 실행됩니다. 시작할 때 각 작업의 실행 여부를 확인한 뒤 정해진 주기로 반복합니다. 중지하려면 `Ctrl+C`를 누릅니다. `off`는 PR 검토만 끄며 컴포넌트 탐색과 기본 스킬 평가는 계속합니다. `comment`는 검증된 코드 지적을 실제 PR에 게시합니다. 문서 교정안은 어느 모드에서도 게시하지 않습니다.
 
 개발 중 테스트가 없는 신규 컴포넌트 경로를 실제 Docker/Vitest로 검증하려면 `DALEUI_DOCKER_SMOKE=1 bun test src/review.test.ts -t '테스트 없는 신규 컴포넌트'`를 실행합니다. 임시 저장소만 사용하며 GitHub에 쓰지 않습니다.
 
@@ -77,6 +81,7 @@ bun src/service.ts
 | `DALEUI_REPO` | 하네스 옆 `../daleui` | 검증할 DaleUI 체크아웃 |
 | `DALEUI_STATE_DIR` | 하네스 안 `.harness` | 상태·증거·문서 평가를 저장할 디렉터리 |
 | `HARNESS_MODEL` | `anthropic/claude-opus-5-5` | `omp`에서 사용할 모델 ID |
+| `DALEUI_SKILL_EVAL` | `1` | PR 모드와 독립적으로 하루 한 번 스킬 회귀 평가 자동 실행. `0`이면 끔 |
 
 ### 4. 결과 확인
 
@@ -87,10 +92,28 @@ bun src/service.ts
 
 문서 교정은 [humanizer-ko](https://github.com/rkttu/humanizer-ko)의 절차를 따릅니다. 국내 디자인 시스템 문서는 용례를 참고하는 데 쓰며, DaleUI의 API와 동작을 판단하는 근거로 쓰지 않습니다.
 
+## DaleUI 스킬 회귀 평가
+
+```sh
+bun run eval:skill HEAD
+bun run eval:skill HEAD explicit-radio-five
+```
+
+같은 한국어 요청을 같은 모델로 세 번 채점합니다. 달레 UI 자료 없음(`none`), `llms.txt`만 제공(`llms`), `SKILL.md` 파일만 제공(`skill`)입니다. 자료는 `DALEUI_REPO`의 지정 커밋에서 읽으므로 작업 트리 수정은 반영되지 않습니다. 모델에 도구를 주지 않습니다. 자동 스킬 로딩이나 UI 렌더링 검사가 아니라 **주어진 문서를 활용해 올바른 컴포넌트와 prop을 고르는지** 측정하는 1턴 평가입니다.
+
+- [평가 사례](evals/skill-selection.json)는 명시적 요청, 일반 DaleUI 요청, DaleUI를 사용하면 안 되는 음성 대조군으로 나뉩니다. 다섯 개와 여섯 개 선택지의 경계처럼 결과가 달라져야 하는 사례를 포함합니다.
+- `skill`이 모든 사례를 통과하고 세 변형 모두 실행 오류가 없으면 종료 코드는 `0`입니다. 다른 변형의 채점 실패는 비교 기준으로만 기록합니다. 전체 실행은 모델 호출 36회입니다. DaleUI 작업 트리와 GitHub에는 쓰지 않습니다.
+- `DALEUI_STATE_DIR` 아래 `evals/skill-*/summary.json`에서 변형별 통과·실패, 누락·과다 적용, 응답 형식 오류, 실행 오류와 소요 시간을 비교합니다. `trace.jsonl`에는 커밋·모델·사례 세트 해시와 사례별 기대값·원응답·채점 결과가 남습니다. 이전 결과를 덮어쓰지 않습니다.
+- 스킬 문서를 바꾸기 전후의 커밋을 같은 모델과 사례 세트로 평가합니다. 실패 응답을 확인한 뒤 실제로 틀린 선택을 새 회귀 사례로 추가합니다. 애매한 답변은 사람이 먼저 검토하며, 이 평가는 모델 심판을 사용하지 않습니다.
+
+서비스는 기본적으로 시작할 때와 이후 매시간 평가가 필요한지 확인합니다. 직전 자동 평가로부터 24시간이 지나면 최신 DaleUI `origin/HEAD`를 대상으로 전체 사례를 한 번 실행합니다(모델 호출 36회). 문서 변경이나 서비스 재시작이 있어도 같은 24시간 안에 다시 실행하지 않으며, 채점 실패나 모델 실행 오류는 결과를 남기고 다음 날 다시 평가합니다. 실패는 서비스 로그와 평가 파일에서 확인할 수 있으며 PR 게시나 병합에는 영향을 주지 않습니다. 끄려면 서비스 환경에 `DALEUI_SKILL_EVAL=0`을 설정합니다(systemd: `~/.config/daleui-harness.env`).
+
 ## 설계에 참고한 하네스와 평가 사례
 
 | 참고 자료 | 참고한 부분 |
 | --- | --- |
+| [Hamel Husain의 제품 평가 가이드](https://hamel.dev/blog/posts/evals/) | 실제 사용 상황을 작은 회귀 사례로 만들고, 사례별 원응답과 판정을 남겨 실패를 분석하고 평가 세트를 보강하는 데 참고했습니다. |
+| [OpenAI의 에이전트 스킬 평가 가이드](https://developers.openai.com/ko-KR/blog/eval-skills) | 명시적·암시적 요청과 음성 대조군을 나누고, 컴포넌트와 prop을 결정적으로 채점하는 데 참고했습니다. 자동 스킬 호출 자체는 측정하지 않습니다. |
 | Sanity의 [`design-system-agent-tester`](https://github.com/sanity-labs/design-system-agent-tester) · [설계 글](https://www.sanity.io/engineering/design-system-evals) | 에이전트가 만든 결과를 별도의 검사로 평가합니다. Sanity는 생성된 UI를 평가하고, DaleUI 하네스는 생성된 테스트를 실행해 컴포넌트 동작을 검증합니다. |
 | [Vercel의 에이전트 테스트 피라미드](https://vercel.com/blog/agent-evals) | 문제를 잡을 수 있는 가장 저렴한 검사를 먼저 선택합니다. 이 하네스는 문서의 로컬 링크 검사와 Docker에서 실행하는 동작·패키지 검사를 나눕니다. |
 | [Cursor Bugbot의 리뷰 피드백](https://cursor.com/blog/bugbot-learning) | 리뷰 지적별로 반응을 받는 방식입니다. DaleUI 하네스는 👍/👎를 조회하지만 평점을 바탕으로 규칙을 자동 변경하지는 않습니다. |
