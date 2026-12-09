@@ -31,21 +31,22 @@ type UpstreamFile = UpstreamSource & { path: string };
 type Revision = { commit: string; licenseBlob: string };
 type ResolvedFile = UpstreamFile & Revision & { blob: string };
 
-const ARK: UpstreamSource = { system: "Ark UI", repo: "chakra-ui/ark", branch: "main", license: "MIT" };
-const RADIX: UpstreamSource = { system: "Radix Primitives", repo: "radix-ui/primitives", branch: "main", license: "MIT" };
 const SPECTRUM: UpstreamSource = { system: "React Spectrum", repo: "adobe/react-spectrum", branch: "main", license: "Apache-2.0" };
 const PRIMER: UpstreamSource = { system: "Primer React", repo: "primer/react", branch: "main", license: "MIT" };
+const MATERIAL: UpstreamSource = { system: "Material UI", repo: "mui/material-ui", branch: "master", license: "MIT" };
+const CARBON: UpstreamSource = { system: "IBM Carbon", repo: "carbon-design-system/carbon", branch: "main", license: "Apache-2.0" };
 
 const upstreamFile = (source: UpstreamSource, path: string): UpstreamFile => ({ ...source, path });
 const SPECTRUM_TEST = "packages/@adobe/react-spectrum/test";
+const MATERIAL_SRC = "packages/mui-material/src";
+const CARBON_COMPONENTS = "packages/react/src/components";
 
 /** Allowlisted upstream test paths per DaleUI component. */
 const UPSTREAM: Readonly<Record<string, readonly UpstreamFile[]>> = {
   Avatar: [
     upstreamFile(PRIMER, "packages/react/src/Avatar/Avatar.test.tsx"),
-    upstreamFile(RADIX, "packages/react/avatar/src/avatar.test.tsx"),
-    upstreamFile(ARK, "packages/react/src/components/avatar/tests/avatar.test.tsx"),
     upstreamFile(SPECTRUM, `${SPECTRUM_TEST}/avatar/Avatar.test.js`),
+    upstreamFile(MATERIAL, `${MATERIAL_SRC}/Avatar/Avatar.test.js`),
   ],
   Button: [
     upstreamFile(PRIMER, "packages/react/src/Button/__tests__/Button.test.tsx"),
@@ -53,32 +54,33 @@ const UPSTREAM: Readonly<Record<string, readonly UpstreamFile[]>> = {
   ],
   Checkbox: [
     upstreamFile(PRIMER, "packages/react/src/Checkbox/Checkbox.test.tsx"),
-    upstreamFile(RADIX, "packages/react/checkbox/src/checkbox.test.tsx"),
-    upstreamFile(ARK, "packages/react/src/components/checkbox/tests/checkbox.test.tsx"),
     upstreamFile(SPECTRUM, `${SPECTRUM_TEST}/checkbox/Checkbox.test.js`),
+    upstreamFile(CARBON, `${CARBON_COMPONENTS}/Checkbox/__tests__/Checkbox-test.tsx`),
   ],
   CheckboxGroup: [
     upstreamFile(PRIMER, "packages/react/src/CheckboxGroup/CheckboxGroup.test.tsx"),
     upstreamFile(SPECTRUM, `${SPECTRUM_TEST}/checkbox/CheckboxGroup.test.js`),
   ],
   Divider: [
-    upstreamFile(RADIX, "packages/react/separator/src/separator.test.tsx"),
     upstreamFile(SPECTRUM, `${SPECTRUM_TEST}/divider/Divider.test.js`),
+    upstreamFile(MATERIAL, `${MATERIAL_SRC}/Divider/Divider.test.js`),
   ],
   Heading: [upstreamFile(PRIMER, "packages/react/src/Heading/__tests__/Heading.test.tsx")],
-  Label: [upstreamFile(RADIX, "packages/react/label/src/label.test.tsx")],
+  Label: [upstreamFile(MATERIAL, `${MATERIAL_SRC}/FormLabel/FormLabel.test.js`)],
   Link: [
     upstreamFile(PRIMER, "packages/react/src/Link/__tests__/Link.test.tsx"),
     upstreamFile(SPECTRUM, `${SPECTRUM_TEST}/link/Link.test.js`),
   ],
-  PasswordInput: [upstreamFile(RADIX, "packages/react/password-toggle-field/src/password-toggle-field.test.tsx")],
+  PasswordInput: [upstreamFile(CARBON, `${CARBON_COMPONENTS}/TextInput/__tests__/PasswordInput-test.tsx`)],
   RadioGroup: [
     upstreamFile(PRIMER, "packages/react/src/RadioGroup/RadioGroup.test.tsx"),
-    upstreamFile(RADIX, "packages/react/radio-group/src/radio-group.test.tsx"),
-    upstreamFile(ARK, "packages/react/src/components/radio-group/tests/radio-group.test.tsx"),
     upstreamFile(SPECTRUM, `${SPECTRUM_TEST}/radio/Radio.test.js`),
+    upstreamFile(MATERIAL, `${MATERIAL_SRC}/RadioGroup/RadioGroup.test.js`),
   ],
-  Select: [upstreamFile(PRIMER, "packages/react/src/Select/Select.test.tsx")],
+  Select: [
+    upstreamFile(PRIMER, "packages/react/src/Select/Select.test.tsx"),
+    upstreamFile(CARBON, `${CARBON_COMPONENTS}/Select/__tests__/Select-test.js`),
+  ],
   Skeleton: [upstreamFile(PRIMER, "packages/react/src/Skeleton/__tests__/SkeletonBox.test.tsx")],
   Spinner: [upstreamFile(PRIMER, "packages/react/src/Spinner/Spinner.test.tsx")],
   TextInput: [

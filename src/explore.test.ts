@@ -46,17 +46,20 @@ afterAll(() => rmSync(repo, { recursive: true, force: true }));
 const fetchSpy = spyOn(globalThis, "fetch");
 afterEach(() => fetchSpy.mockReset());
 
+const FIXTURE_COMMIT = "1".repeat(40);
+
 function offline(
   content: Record<string, { text: string; sha?: string }> = {},
-  commit = "25b1c1f207a7b19afb78864ede88ca09a54b8552",
+  commit = FIXTURE_COMMIT,
 ): void {
   fetchSpy.mockImplementation((async (input: string | URL | Request) => {
     const url = new URL(String(input));
     const path = decodeURIComponent(url.pathname);
-    if (path.endsWith("/git/ref/heads/main")) return Response.json({ object: { type: "commit", sha: commit } });
+    const branch = path.startsWith("/repos/mui/material-ui/") ? "master" : "main";
+    if (path.endsWith(`/git/ref/heads/${branch}`)) return Response.json({ object: { type: "commit", sha: commit } });
     if (url.searchParams.get("ref") !== commit) return new Response("wrong ref", { status: 400 });
     if (path.endsWith("/license")) {
-      const spdx_id = path.includes("/adobe/") ? "Apache-2.0" : "MIT";
+      const spdx_id = /^\/repos\/(?:adobe|carbon-design-system)\//.test(path) ? "Apache-2.0" : "MIT";
       return Response.json({ path: "LICENSE", sha: "a18858fb7b014098cba85703e66609be66a26ef5", license: { spdx_id } });
     }
     const fixture = content[path.replace(/^\/repos\/([^/]+\/[^/]+)\/contents\//, "$1/")];
@@ -121,9 +124,12 @@ test("커밋된 git 객체만 읽고 같은 sha에서도 컴포넌트를 순환�
   expect(h.prompts.find(p => componentOf(p) === "Checkbox")).toContain("SHARED_FIELD_PROPS");
   expect([first, second, third].flatMap(s => s.components)).not.toContain("Zeta");
   for (const [input, init] of fetchSpy.mock.calls) {
-    expect(String(input)).toMatch(/^https:\/\/api\.github\.com\/repos\/[\w-]+\/[\w-]+\//);
+    expect(String(input)).toMatch(/^https:\/\/api\.github\.com\/repos\/(?:primer\/react|adobe\/react-spectrum|mui\/material-ui|carbon-design-system\/carbon)\//);
     expect(init?.method ?? "GET").toBe("GET");
   }
+  const upstreamUrls = fetchSpy.mock.calls.map(([input]) => String(input));
+  expect(upstreamUrls).toContain("https://api.github.com/repos/mui/material-ui/git/ref/heads/master");
+  expect(upstreamUrls).toContain(`https://api.github.com/repos/mui/material-ui/contents/packages/mui-material/src/FormLabel/FormLabel.test.js?ref=${FIXTURE_COMMIT}`);
   expect(h.runs).toEqual([]);
 });
 
@@ -199,99 +205,38 @@ test("유효하지 않은 테스트, 환경 오류, 불안정한 실패를 결�
   expect(repeat.counts.duplicateCases).toBe(4);
 });
 
-// Verbatim radix-ui/primitives@25b1c1f207a7b19afb78864ede88ca09a54b8552 packages/react/label/src/label.test.tsx
-// Copyright (c) 2022 WorkOS, MIT License.
-const RADIX_LABEL_TEST = `import * as React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as Label from './label';
-
-describe('Label.Root', () => {
-  afterEach(cleanup);
-
-  it('spreads props it does not consume onto the element it renders', () => {
-    const ref = React.createRef<HTMLLabelElement>();
-    const onClick = vi.fn();
-
-    render(
-      <Label.Root
-        ref={ref}
-        data-testid="label"
-        className="custom-class"
-        style={{ outlineColor: 'rgb(1, 2, 3)' }}
-        onClick={onClick}
-      >
-        Label
-      </Label.Root>,
-    );
-
-    const label = screen.getByTestId('label');
-    expect(label).toHaveClass('custom-class');
-    expect(label.style.outlineColor).toBe('rgb(1, 2, 3)');
-    expect(ref.current).toBe(label);
-
-    fireEvent.click(label);
-    expect(onClick).toHaveBeenCalled();
-  });
-
-  it('forwards props to the child element when \`asChild\` is set', () => {
-    const ref = React.createRef<HTMLLabelElement>();
-    const onClick = vi.fn();
-
-    render(
-      <Label.Root
-        asChild
-        ref={ref}
-        data-testid="label"
-        className="custom-class"
-        style={{ outlineColor: 'rgb(1, 2, 3)' }}
-        onClick={onClick}
-      >
-        <span>Label</span>
-      </Label.Root>,
-    );
-
-    const label = screen.getByTestId('label');
-    expect(label.tagName).toBe('SPAN');
-    expect(label).toHaveClass('custom-class');
-    expect(label.style.outlineColor).toBe('rgb(1, 2, 3)');
-    expect(ref.current).toBe(label);
-
-    fireEvent.click(label);
-    expect(onClick).toHaveBeenCalled();
-  });
-});
-`;
-const LABEL_PATH = "radix-ui/primitives/packages/react/label/src/label.test.tsx";
-const LABEL_BLOB = "861d2be98eaf8398bf73c98c90bb7c69d86f5cb9";
+// Synthetic GitHub blob for an allowlisted Carbon path; no upstream code is vendored.
+const CHECKBOX_PATH = "carbon-design-system/carbon/packages/react/src/components/Checkbox/__tests__/Checkbox-test.tsx";
+const CHECKBOX_TITLE = "renders a checkbox input";
+const CHECKBOX_TEST = `it('${CHECKBOX_TITLE}', () => { expect(screen.getByRole('checkbox')).toBeInTheDocument(); });`;
+const CHECKBOX_BLOB = createHash("sha1").update(`blob ${Buffer.byteLength(CHECKBOX_TEST)}\0${CHECKBOX_TEST}`).digest("hex");
 
 function adaptingHarness() {
   return harness({
-    state: { explore: { cursor: 2 } },
-    plan: prompt => prompt.includes("Adapt one behavior") && componentOf(prompt) === "Label"
-      ? cases({ behavior: "소비하지 않는 props를 label 요소에 전달", source: testFile("Label", "추가 속성 전달"), upstreamTests: ["spreads props it does not consume onto the element it renders"] })
+    plan: prompt => prompt.includes("Adapt one behavior") && componentOf(prompt) === "Checkbox"
+      ? cases({ behavior: "네이티브 체크박스를 렌더링한다", source: testFile("Checkbox", "체크박스 렌더링", 'expect(document.querySelector("input")?.type).toBe("checkbox");'), upstreamTests: [CHECKBOX_TITLE] })
       : cases(),
     run: () => passLog,
   });
 }
 
 test("업스트림 브랜치에서 확인한 파일의 무결성을 검증하고 실제 커밋과 라이선스를 기록한다", async () => {
-  offline({ [LABEL_PATH]: { text: RADIX_LABEL_TEST, sha: LABEL_BLOB } });
+  offline({ [CHECKBOX_PATH]: { text: CHECKBOX_TEST, sha: CHECKBOX_BLOB } });
   const h = adaptingHarness();
   const summary = await explore(h.ctx);
 
-  expect(summary.components).toEqual(["Label", "Button"]);
-  expect(h.prompts.find(p => p.includes("Adapt one behavior") && componentOf(p) === "Label")).toContain("spreads props it does not consume");
-  const adapted = h.cases().find(r => r.origin === "adapted" && r.component === "Label");
+  expect(summary.components).toEqual(["Button", "Checkbox"]);
+  expect(h.prompts.find(p => p.includes("Adapt one behavior") && componentOf(p) === "Checkbox")).toContain(CHECKBOX_TITLE);
+  const adapted = h.cases().find(r => r.origin === "adapted" && r.component === "Checkbox" && r.classification === "passed");
   expect(adapted).toMatchObject({
     classification: "passed",
     provenance: {
-      system: "Radix Primitives", repo: "radix-ui/primitives", branch: "main", commit: "25b1c1f207a7b19afb78864ede88ca09a54b8552",
-      path: "packages/react/label/src/label.test.tsx", blob: LABEL_BLOB, license: "MIT",
-      licensePath: "LICENSE", upstreamTests: ["spreads props it does not consume onto the element it renders"],
+      system: "IBM Carbon", repo: "carbon-design-system/carbon", branch: "main", commit: FIXTURE_COMMIT,
+      path: "packages/react/src/components/Checkbox/__tests__/Checkbox-test.tsx", blob: CHECKBOX_BLOB, license: "Apache-2.0",
+      licensePath: "LICENSE", upstreamTests: [CHECKBOX_TITLE],
     },
   });
-  expect(h.runs.find(r => r.component === "Label")?.source).toStartWith("// Adapted from Radix Primitives (radix-ui/primitives@25b1c1f207a7b19afb78864ede88ca09a54b8552");
+  expect(h.runs.find(r => r.component === "Checkbox")?.source).toStartWith(`// Adapted from IBM Carbon (carbon-design-system/carbon@${FIXTURE_COMMIT}`);
   // A missing upstream must not suppress the other mapped sources for the same component.
   expect(h.cases().filter(r => r.origin === "adapted" && r.component === "Button")).toMatchObject([
     { classification: "skipped", reason: "upstream: HTTP 404", provenance: { system: "Primer React" } },
@@ -300,13 +245,13 @@ test("업스트림 브랜치에서 확인한 파일의 무결성을 검증하고
 });
 
 test("GitHub가 보고한 blob과 다른 업스트림 내용은 적응하지 않는다", async () => {
-  offline({ [LABEL_PATH]: { text: RADIX_LABEL_TEST.replace("toHaveClass", "toHaveClassX"), sha: LABEL_BLOB } });
+  offline({ [CHECKBOX_PATH]: { text: CHECKBOX_TEST.replace("getByRole", "queryByRole"), sha: CHECKBOX_BLOB } });
   const h = adaptingHarness();
   await explore(h.ctx);
 
   expect(h.prompts.some(p => p.includes("Adapt one behavior"))).toBe(false);
   expect(h.runs).toEqual([]);
-  expect(h.cases().find(r => r.component === "Label" && r.origin === "adapted")?.reason).toStartWith("upstream: provenance mismatch");
+  expect(h.cases().find(r => r.component === "Checkbox" && (r.provenance as {system?: string}|undefined)?.system === "IBM Carbon")?.reason).toStartWith("upstream: provenance mismatch");
 });
 
 test("같은 컴포넌트의 모든 업스트림을 한 번에 검증하고 다음 탐색에서 브랜치 변경을 반영한다", async () => {

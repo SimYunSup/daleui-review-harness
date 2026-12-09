@@ -120,3 +120,5 @@ bun run eval:skill HEAD explicit-radio-five
 | [*Harnesses That Improve Themselves*](https://arxiv.org/abs/2611.22299) | 검증을 모델의 판단과 분리하는 설계입니다. 모델은 테스트 후보를 제안할 수 있지만, 통과·실패는 격리된 실행 결과로 판정합니다. |
 
 컴포넌트 탐색에서 테스트 동작을 참고하는 별도 소스는 [Ark UI](https://github.com/chakra-ui/ark), [Radix Primitives](https://github.com/radix-ui/primitives), [React Spectrum](https://github.com/adobe/react-spectrum), [Primer React](https://github.com/primer/react)입니다. [허용된 테스트 파일만](src/explore.ts) 가져와 DaleUI의 공개 API에 맞게 바꿉니다.
+
+컴포넌트 탐색은 스타일이 포함된 디자인 시스템 [React Spectrum](https://github.com/adobe/react-spectrum), [Primer React](https://github.com/primer/react), [Material UI](https://github.com/mui/material-ui), [IBM Carbon](https://github.com/carbon-design-system/carbon)의 테스트에서 사용자 동작과 접근성 사례를 참고합니다. 예를 들어 Material UI는 라디오 그룹과 레이블을, IBM Carbon은 체크박스·비밀번호 입력·셀렉트를 보완합니다. [허용된 테스트 파일](src/explore.ts)만 등록된 브랜치의 커밋에 고정해 읽고, DaleUI의 공개 API에 맞춰 검증합니다. 외부 라이브러리의 스타일이나 API는 DaleUI의 요구 사항으로 간주하지 않습니다.
