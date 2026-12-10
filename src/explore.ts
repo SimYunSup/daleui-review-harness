@@ -215,7 +215,10 @@ export async function explore(ctx: ExploreContext): Promise<ExploreSummary> {
       state.signatures[fingerprint] = signature;
       if (!known && verdict.classification === "reproducible-failure") newFindings.push(fingerprint);
       const reproducible = verdict.classification === "reproducible-failure" || verdict.classification === "flaky";
-      ctx.report({ ...base, fingerprint, duplicate: !!known, hits: signature.hits, firstSha: signature.firstSha, excerpt: excerpt(verdict.output), ...(reproducible && { source: candidate.source }) });
+      ctx.report({ ...base, fingerprint, duplicate: !!known, hits: signature.hits, firstSha: signature.firstSha, excerpt: excerpt(verdict.output), ...(reproducible && { source: candidate.source }), ...(verdict.classification === "reproducible-failure" && {
+        failure: failureSummary(verdict.output),
+        ...(verdict.scenario && { scenario: verdict.scenario }),
+      }) });
     }
   }
   evictSignatures(state.signatures);
@@ -228,7 +231,7 @@ export async function explore(ctx: ExploreContext): Promise<ExploreSummary> {
 async function evaluate(
   ctx: ExploreContext, budget: Budget, component: ComponentContext, candidate: Candidate,
   plan: (prompt: string) => Promise<unknown>,
-): Promise<{ classification: Classification; reason?: string; output: string }> {
+): Promise<{ classification: Classification; reason?: string; scenario?: string; output: string }> {
   const attempt = async (): Promise<RunResult> => {
     budget.runs -= 1;
     try {
@@ -252,10 +255,17 @@ async function evaluate(
       return { classification: "invalid-test", reason: `triage: ${clip(String(triage.reason ?? ""), 300)}`, output: first.log };
     }
     const reason = isRecord(triage) && triage.verdict === "component-defect" ? clip(String(triage.reason ?? ""), 300) : "untriaged";
-    return { classification: "reproducible-failure", reason, output: first.log };
+    const scenario = isRecord(triage) && typeof triage.scenario === "string" ? clip(triage.scenario.trim(), 350) : undefined;
+    return { classification: "reproducible-failure", reason, scenario, output: first.log };
   } catch (e) {
     return { classification: "reproducible-failure", reason: `untriaged: ${message(e)}`, output: first.log };
   }
+}
+
+// Sandbox log starts with the Vitest JSON verdict; the phase logs after it can be much longer.
+function failureSummary(output: string): string {
+  const phase = output.indexOf("\n\n### ");
+  return clip(phase === -1 ? output.trimEnd() : output.slice(0, phase), MAX_EXCERPT);
 }
 
 // Sandbox `error` verdicts that the injected file itself caused, as opposed to snapshot, install or container trouble.
@@ -460,9 +470,9 @@ ${c.source}
 ${candidate.source}
 </test>
 <failure>
-${excerpt(output)}
+${failureSummary(output)}
 </failure>
-Respond with JSON only: {"verdict":"component-defect"|"invalid-test","reason":"<one line>"}`;
+Respond with JSON only: {"verdict":"component-defect"|"invalid-test","reason":"<one short Korean line: why this is a defect or invalid test, without making claims beyond the log>","scenario":"<one short Korean line summarizing the exact render props, options and user actions in the test; do not invent actions or results>"}`;
 }
 
 function parseJson(text: string): unknown {

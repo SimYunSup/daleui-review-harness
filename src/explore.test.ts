@@ -138,17 +138,27 @@ test("재현되는 실패를 결함으로 분류하고 이후 같은 실패는 �
   let generation = 0;
   const h = harness({
     plan: prompt => {
-      if (prompt.includes("fails reproducibly")) return JSON.stringify({ verdict: "component-defect", reason: "aria-disabled 누락" });
+      if (prompt.includes("fails reproducibly")) return JSON.stringify({ verdict: "component-defect", reason: "aria-disabled 누락", scenario: "disabled 속성으로 버튼을 렌더링한다" });
       const component = componentOf(prompt);
       generation += 1;
       return cases({ behavior: `${component} 비활성 상태 ${generation}`, source: testFile(component, `비활성 상태 ${generation}`) });
     },
-    run: call => call.component === "Button" ? failLog(call.source.slice(-40)) : passLog,
+    run: call => {
+      if (call.component !== "Button") return passLog;
+      const failure = failLog("disabled 버튼을 검사한다");
+      return { ...failure, log: `${failure.log}${"DOM dump ".repeat(250)}` };
+    },
   });
 
   const first = await explore(h.ctx);
   const firstFailure = h.cases().find(r => r.component === "Button" && r.origin === "generated");
   expect(firstFailure).toMatchObject({ classification: "reproducible-failure", duplicate: false, hits: 1, reason: "aria-disabled 누락", firstSha: sha });
+  const expectedFailure = 'Button.harness.test.tsx › disabled 버튼을 검사한다: AssertionError: expected <button> to have attribute "aria-disabled"';
+  expect(firstFailure?.scenario).toBe("disabled 속성으로 버튼을 렌더링한다");
+  expect(firstFailure?.failure).toBe(`fail: 1 of 1 test(s) failed:\n- src/components/Button/${expectedFailure}`);
+  const triage = h.prompts.find(prompt => prompt.includes("fails reproducibly"));
+  expect(triage).toContain(expectedFailure);
+  expect(triage).not.toContain("DOM dump");
   expect(firstFailure?.source).toContain("import { Button } from \"./Button\"");
   expect(h.cases().find(r => r.component === "Checkbox" && r.origin === "generated")).toMatchObject({ classification: "passed" });
   expect(h.runs.filter(r => r.component === "Button")).toHaveLength(2);
