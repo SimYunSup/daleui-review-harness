@@ -36,7 +36,7 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
   const gh = (args: string[], input?: string) => exec('gh', args, input);
   const store = ctx.state as {prs?: Record<string, PrState>};
   const saved = (store.prs ??= {});
-  const evidenceKey = createHash('sha256').update(JSON.stringify(['button-bindings-v1', ctx.buttonDesign ?? null])).digest('hex');
+  const evidenceKey = createHash('sha256').update(JSON.stringify(ctx.buttonDesign ?? null)).digest('hex');
   const prs = (JSON.parse(await gh(['pr', 'list', '--repo', REPO, '--state', 'open', '--limit', '200', '--json',
     'number,title,body,url,headRefOid,baseRefName,isDraft,closingIssuesReferences'])) as PullRequest[])
     .filter(pr => !pr.isDraft && REF.test(pr.baseRefName));
