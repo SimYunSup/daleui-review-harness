@@ -20,6 +20,8 @@
 - **게시 가능 근거 (`basis: harness`)**: 컴포넌트 동작은 하네스 저장소의 `cases/<컴포넌트>/<이름>.test.tsx`에 검토를 거쳐 등록한 테스트만 사용합니다. 이 검사는 PR의 Vitest 설정·setup 파일 대신 하네스 설정을 사용합니다. 의존성·빌드 도구 설정이 바뀐 PR에서는 등록 검사도 참고 결과로 남깁니다. 문서 링크와 패키지 계약 검사는 별도로 판정합니다.
 - 기존 컴포넌트는 동일한 검사에서 merge-base가 통과하고 head에서 **같은 실패가 두 번** 반복되어야 게시 후보입니다. 신규 컴포넌트의 등록 검사는 head에서 계약 위반만 판정하며 회귀라고 부르지 않습니다. 실패가 달라지거나 실행이 깨지면 게시하지 않습니다.
 
+Button 디자인 근거에는 해당 PR 커밋의 Code Connect 예제에서 직접 읽은 `react.renderProp` 이름을 기록합니다. 파일럿의 예상 목록에서 관측되지 않은 이름, 예제에 노출된 Figma 전용 `state`, 파일럿 범위 밖의 이름, 해석하지 못한 표현을 구분합니다. 범위 밖의 이름이 잘못된 공개 prop이라는 뜻은 아닙니다. 이 기록은 수동 검토용이며, 실제 렌더링이나 시각 일치 여부를 판정하거나 댓글을 게시하지 않습니다.
+
 게시 정책을 바꾸기 전에는 정상 PR과 실제 결함 PR의 고정 head/base를 게시 없이 재검증하고, 후보 누락·오탐과 모델 호출 수·실행 시간을 비교합니다. 동일한 게시 마커로 거를 수 있는 중복은 모델을 다시 호출하지 않습니다.
 
 ### 03. 문서 PR 교정
@@ -118,6 +120,9 @@ bun run eval:skill HEAD explicit-radio-five
 | [Vercel의 에이전트 테스트 피라미드](https://vercel.com/blog/agent-evals) | 문제를 잡을 수 있는 가장 저렴한 검사를 먼저 선택합니다. 이 하네스는 문서의 로컬 링크 검사와 Docker에서 실행하는 동작·패키지 검사를 나눕니다. |
 | [Cursor Bugbot의 리뷰 피드백](https://cursor.com/blog/bugbot-learning) | 리뷰 지적별로 반응을 받는 방식입니다. DaleUI 하네스는 👍/👎를 조회하지만 평점을 바탕으로 규칙을 자동 변경하지는 않습니다. |
 | [*Harnesses That Improve Themselves*](https://arxiv.org/abs/2611.22299) | 검증을 모델의 판단과 분리하는 설계입니다. 모델은 테스트 후보를 제안할 수 있지만, 통과·실패는 격리된 실행 결과로 판정합니다. |
+| [Callstack의 Figma-to-code 검증 루프](https://www.callstack.com/blog/building-reliable-ai-design-to-code-loops) · [Equinor EDS의 Figma 속성 ADR](https://github.com/equinor/design-system/blob/main/documentation/adr/0015-figma-component-property-naming.md) | 매핑·시각·동작 검증을 구분합니다. Button 파일럿은 [Code Connect](https://developers.figma.com/docs/code-connect/) 템플릿의 대상 노드와 예제에서 관측된 React prop, 같은 커밋의 Storybook 게시 상태를 기록합니다. 픽셀 비교는 하지 않으며, 동작은 별도 테스트로 확인합니다. |
+| [Airbnb 디자인 시스템](https://karrisaarinen.com/posts/building-airbnb-design-system/) · [Component Contracts for Figma](https://github.com/nvillapiano/component-contracts-figma) | 재사용 컴포넌트의 속성과 상태를 명시하는 방법을 참고했습니다. Button 파일럿은 DaleUI의 기존 공개 API와 Code Connect 예제를 기준으로 삼습니다. Figma 전용 `state`의 노출은 따로 기록하며, 별도 계약이나 Figma 컴포넌트를 생성하지 않습니다. |
+| [Cloudflare의 색상 감사](https://blog.cloudflare.com/thinking-about-color/) · [Harvey의 의미 기반 토큰](https://www.harvey.ai/blog/rebuilding-harveys-design-system-from-the-ground-up) · [Dembrandt](https://github.com/dembrandt/dembrandt) | Cloudflare는 실제 사용 맥락의 색상과 대비를 살피고, Harvey는 토큰 이름에 사용 목적을 담으며, Dembrandt는 브라우저에서 계산된 스타일을 추출합니다. DaleUI에서는 이런 관측값을 토큰 정의와 구분합니다. 현재 파일럿은 외부 토큰을 들여오거나 대비를 자동 판정하지 않습니다. |
 
 컴포넌트 탐색에서 테스트 동작을 참고하는 별도 소스는 [Ark UI](https://github.com/chakra-ui/ark), [Radix Primitives](https://github.com/radix-ui/primitives), [React Spectrum](https://github.com/adobe/react-spectrum), [Primer React](https://github.com/primer/react)입니다. [허용된 테스트 파일만](src/explore.ts) 가져와 DaleUI의 공개 API에 맞게 바꿉니다.
 

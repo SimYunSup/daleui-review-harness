@@ -246,14 +246,18 @@ test('스토리만 바뀌어도 작업 트리가 아닌 PR 커밋의 캔버스·
     component:'Button', commit:head, packageVersion:'1.0.0', releaseTag:{name:'v1.0.0', status:'different-commit', commit:base},
     story:{source:{path, blob:git(origin, 'rev-parse', `${head}:${path}`)}, designLinkTarget:{nodeId:'4126:32397'}},
     storybook:{commit:head, status:'candidate-unverified', url:`https://${head.slice(0,7)}--675790d317ba346348aa3490.chromatic.com/`},
-    mapping:{domain:'mapping', status:'no-template-at-revision', template:null, expectedComponentSet:{nodeId:'4356:7145'}},
+    mapping:{domain:'mapping', status:'no-template-at-revision', template:null, expectedComponentSet:{nodeId:'4356:7145'}, bindings:{status:'no-template-at-revision'}},
     visual:{domain:'visual', status:'not-compared', snapshot:{status:'absent'}}, decision:{domain:'needs-human'},
   }]});
   expect(h.posts).toEqual([]);
 });
 
 test('인증된 디자인 기록의 버전·승인·PNG 무결성을 구분하고 같은 head의 새 승인을 반영한다', async () => {
-  const {repo, origin, base, head} = fixture({'src/components/Button/Button.figma.ts':'// url=https://www.figma.com/design/mQ2ETYC6LXGOwVETov3CgO/Kit?node-id=4356-7145'});
+  const template = [
+    '// url=https://www.figma.com/design/mQ2ETYC6LXGOwVETov3CgO/Kit?node-id=4356-7145',
+    'export default {example: figma.code`<Button${react.renderProp("tone", tone)}${react.renderProp("variant", variant)}${react.renderProp("size", size)}${react.renderProp("fullWidth", fullWidth)}${react.renderProp("disabled", disabled)}${react.renderProp("loading", loading)}>버튼</Button>`};',
+  ].join('\n');
+  const {repo, origin, base, head} = fixture({'src/components/Button/Button.figma.ts':template});
   const path = join(dirname(origin), 'design.json');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2WQAAAAASUVORK5CYII=', 'base64');
   writeFileSync(join(dirname(path), 'button.png'), png);
@@ -261,17 +265,49 @@ test('인증된 디자인 기록의 버전·승인·PNG 무결성을 구분하�
     packageVersion:'1.0.0', releaseCommit:base, png:'button.png', pngSha256:createHash('sha256').update(png).digest('hex')};
   const url = 'https://675790d317ba346348aa3490-testbuild.chromatic.com/';
   const h = harness({repo, head, publish:true, decide:()=>'pass', commitStatus:{sha:head,statuses:[{context:'Storybook Publish',state:'success',target_url:url}]}});
-  const state = {};
+  writeFileSync(path, JSON.stringify(record));
+  const previousKey = createHash('sha256').update(JSON.stringify(loadButtonDesignRecord(path))).digest('hex');
+  const state = {prs:{7:{head, publish:true, published:[], evidenceKey:previousKey}}};
   for (const approvedBy of [undefined, 'fixture-maintainer']) {
     writeFileSync(path, JSON.stringify({...record, approvedBy}));
     expect(await review({...h.ctx(state), buttonDesign:loadButtonDesignRecord(path)}, h.exec)).toMatchObject({reviewed:1,findings:0,published:0});
     expect(h.reports.at(-1)).toMatchObject({componentEvidence:[{
-      storybook:{status:'published-at-commit',commit:head,url}, mapping:{status:'template-target-matches'},
+      storybook:{status:'published-at-commit',commit:head,url},
+      mapping:{status:'template-target-matches', bindings:{status:'observed',
+        observed:['tone','variant','size','fullWidth','disabled','loading'], notObserved:[], designOnlyObserved:[], outsidePilot:[], unresolvedInterpolations:0}},
       visual:{status:'not-compared',snapshot:{status:approvedBy ? 'operator-approved' : 'authenticated-unapproved',appliesTo:'same-version-different-commit',versionId:'123'}},
     }]});
   }
   writeFileSync(join(dirname(path), 'button.png'), Buffer.concat([png,Buffer.from([1])]));
   expect(() => loadButtonDesignRecord(path)).toThrow('does not match');
+});
+
+test.each([
+  {
+    source: [
+      '// react.renderProp("variant", variant)',
+      'const unused = figma.code`<Button${react.renderProp("disabled", disabled)} />`;',
+      'export default {example: figma.code`<Button${react.renderProp("tone", tone)}${react.renderProp("state", state)}${react.renderProp("type", type)}${react.renderProp(dynamicName, loading)} />`};',
+    ].join('\n'),
+    bindings: {status:'partially-observed', observed:['tone','state','type'],
+      notObserved:['variant','size','fullWidth','disabled','loading'], designOnlyObserved:['state'],
+      outsidePilot:['type'], unresolvedInterpolations:1},
+  },
+  {
+    source: 'export default {example: makeExample()};',
+    bindings: {status:'example-unrecognized'},
+  },
+  {
+    source: 'export default {example: figma.code`<Button />`, ...overrides};',
+    bindings: {status:'example-unrecognized'},
+  },
+])('Button 매핑에서 실제 예제만 읽고 해석하지 못한 표현을 구분한다 ($bindings.status)', async ({source, bindings}) => {
+  const {repo, head} = fixture({'src/components/Button/Button.figma.ts':source});
+  const h = harness({repo, head, publish:true, decide:()=>'pass'});
+  expect(await review(h.ctx({}), h.exec)).toMatchObject({reviewed:1, findings:0, published:0});
+  expect(h.reports.at(-1)).toMatchObject({outcome:'needs-human',
+    componentEvidence:[{mapping:{bindings}, visual:{status:'not-compared'}}]});
+  expect(h.ghCalls.some(call => call.includes('--method POST'))).toBe(false);
 });
 
 test('새 컴포넌트의 등록된 회귀 케이스는 head에서만 판정하고 시각 문제로 보고하지 않는다', async () => {

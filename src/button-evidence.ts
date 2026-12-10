@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
+import ts from 'typescript';
 
 // The identified component set is distinct from the canvas linked by Button.stories.tsx.
 const FILE = 'mQ2ETYC6LXGOwVETov3CgO';
@@ -11,6 +12,8 @@ const DIR = 'src/components/Button';
 const SOURCE = `${DIR}/Button.tsx`, STORY = `${DIR}/Button.stories.tsx`, TEMPLATE = `${DIR}/Button.figma.ts`;
 const SHA = /^[a-f0-9]{40}$/;
 const VERSION = /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
+const mappedReactProps = ['tone','variant','size','fullWidth','disabled','loading'];
+const designOnly = ['state'];
 type Command = (args: string[]) => Promise<string>;
 
 export interface ButtonDesignRecord {
@@ -69,6 +72,50 @@ async function releaseTag(git: Command, version: string | undefined, head: strin
   return commit ? {name, commit, status:commit === head ? 'at-reviewed-commit' : 'different-commit'} : {name, status:'absent'};
 }
 
+// Observe the current Code Connect example convention without importing or running the PR's template.
+function buttonPropBindings(template: string) {
+  const source = ts.createSourceFile(TEMPLATE, template, ts.ScriptTarget.Latest);
+  for (const statement of source.statements) {
+    if (!ts.isExportAssignment(statement) || statement.isExportEquals || !ts.isObjectLiteralExpression(statement.expression)) continue;
+    const matches = statement.expression.properties.filter(prop =>
+      prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) && prop.name.text === 'example');
+    const prop = matches[0];
+    if (matches.length === 1 && prop && ts.isPropertyAssignment(prop) &&
+        !statement.expression.properties.some(p => ts.isSpreadAssignment(p) || p.name && ts.isComputedPropertyName(p.name))) {
+      const example = prop.initializer;
+      if (!ts.isTaggedTemplateExpression(example) || !member(example.tag, 'figma', 'code')) break;
+      const observed = new Set<string>();
+      let unresolvedInterpolations = 0;
+      if (ts.isTemplateExpression(example.template)) {
+        for (const {expression} of example.template.templateSpans) {
+          if (ts.isCallExpression(expression) && member(expression.expression, 'react', 'renderProp')) {
+            const name = expression.arguments[0];
+            if (name && ts.isStringLiteralLike(name)) {
+              observed.add(name.text);
+              continue;
+            }
+          }
+          unresolvedInterpolations++;
+        }
+      }
+      return {
+        status: unresolvedInterpolations ? 'partially-observed' : 'observed',
+        observed: [...observed],
+        notObserved: mappedReactProps.filter(prop => !observed.has(prop)),
+        designOnlyObserved: designOnly.filter(prop => observed.has(prop)),
+        outsidePilot: [...observed].filter(prop => !mappedReactProps.includes(prop) && !designOnly.includes(prop)),
+        unresolvedInterpolations,
+      };
+    }
+  }
+  return {status:'example-unrecognized'};
+}
+
+function member(node: ts.Node, object: string, name: string) {
+  return ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) &&
+    node.expression.text === object && node.name.text === name;
+}
+
 export async function buttonEvidence(git: Command, gh: Command, head: string, packageVersion: string | undefined, design?: ButtonDesignRecord) {
   const [tree, build, tag] = await Promise.all([
     git(['ls-tree', head, '--', SOURCE, STORY, TEMPLATE]), storybook(gh, head), releaseTag(git, packageVersion, head),
@@ -88,7 +135,8 @@ export async function buttonEvidence(git: Command, gh: Command, head: string, pa
     component:'Button', commit:head, packageVersion:packageVersion ?? null, releaseTag:tag,
     source:file(SOURCE), story:{source:file(STORY), designLinkTarget:storyDesign}, storybook:build,
     mapping:{domain:'mapping', template:file(TEMPLATE), target, expectedComponentSet:{fileKey:FILE,nodeId:SET},
-      pilotExpectation:{mappedReactProps:['tone','variant','size','fullWidth','disabled','loading'], designOnly:['state']},
+      pilotExpectation:{mappedReactProps, designOnly},
+      bindings:blobs.has(TEMPLATE) ? buttonPropBindings(template) : {status:'no-template-at-revision'},
       status: !blobs.has(TEMPLATE) ? 'no-template-at-revision' : target?.fileKey === FILE && target.nodeId === SET ? 'template-target-matches' : 'template-target-unconfirmed'},
     visual:{domain:'visual', status:'not-compared', snapshot},
     decision:{domain:'needs-human', reason:'A design export, Code Connect source and a published Storybook do not establish visual parity.'},
