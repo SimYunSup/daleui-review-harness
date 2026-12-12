@@ -38,10 +38,27 @@
 
 ### 1. 실행 환경 준비
 
-- **Bun 1.3.14 이상**, **Git**, **GitHub CLI (`gh`)**, **Docker**, **`omp`**를 설치하고 PATH에 추가합니다.
+- **Bun 1.3.14 이상**, **Git**, **GitHub CLI (`gh`)**, **Docker**와 모델 실행기(기본 `omp` 또는 아래 외부 CLI)를 설치하고 PATH에 추가합니다.
 - Docker 데몬을 시작하고 `docker info`가 성공하는지 확인합니다. Docker는 테스트에 쓰는 Bun 이미지를 내려받고, 샌드박스의 설치 단계에서 패키지 레지스트리에 접근할 수 있어야 합니다.
 - `gh auth login`으로 로그인하고 `gh auth status`를 확인합니다. PR·코멘트 조회에는 읽기 권한이 필요합니다. `comment`를 사용할 계정은 `DaleStudy/daleui` PR에 코멘트를 남길 수 있어야 합니다.
 - `omp`에 사용할 모델 제공자 인증을 설정합니다. 기본 모델에 접근할 수 없으면 `HARNESS_MODEL`을 접근 가능한 `omp` 모델 ID로 지정합니다.
+
+#### 다른 AI 도구에서 문서 리뷰 사용
+
+Bun만 있으면 다른 에이전트에서도 다음 두 명령을 호출할 수 있습니다. GitHub나 모델에 접속하지 않고 검토 기록도 변경하지 않습니다. 표준 입력과 출력은 JSON이며 오류는 표준 오류와 0이 아닌 종료 코드로 전달합니다.
+
+```sh
+echo '{"file":"Switch.mdx","patch":"+스위치를 켜 보세요."}' | bun src/docs-review.ts prompt
+echo '{"file":"Switch.mdx","patch":"+스위치를 켜 보세요.","suggestions":[{"original":"스위치를 켜 보세요.","rewrite":"스위치를 켭니다.","reason":"문서 종결형을 맞춥니다.","sources":[]}]}' | bun src/docs-review.ts validate
+```
+
+`patch`는 파일 하나의 unified diff 본문입니다. `prompt`가 `null`이면 검토할 한국어 본문이 없습니다. 그 외에는 반환된 `prompt`를 도구 권한 없는 모델에 전달하고, 응답 배열을 같은 입력의 `suggestions`로 넣어 `validate`를 호출합니다. 선택 사항인 `pr`은 교정 ID 계산에 사용합니다(기본 0).
+
+#### 서비스에서 다른 모델 실행기 사용
+
+`HARNESS_AI_COMMAND`에 신뢰하는 실행 파일과 고정 인자를 JSON 배열로 설정합니다. 예: `export HARNESS_AI_COMMAND='["/opt/review/bin/ai","--stdin"]'`. 실행기는 임시 디렉터리에서 셸 없이 실행되며, 표준 입력으로 지침과 요청을 받고 표준 출력에 최종 답변만 써야 합니다. 진단은 표준 오류로 보냅니다. 모델은 실행기에서 지정하고 평가 기록용 `HARNESS_MODEL`도 같은 이름으로 맞춥니다. 실패 시 다른 모델로 재시도하지 않습니다.
+
+실행기는 서비스 환경을 상속합니다. PR 본문은 신뢰할 수 없으므로 **도구 실행, 저장소 접근, 세션 저장이 꺼진 실행기**만 연결하세요. 외부 실행기의 권한은 하네스가 강제하지 않습니다. 설정을 제거하면 기존 `omp` 실행 방식으로 돌아갑니다.
 
 ### 2. 두 저장소 내려받기
 
@@ -89,6 +106,9 @@ bun src/service.ts
 
 - 코드 리뷰 반응 조회: `bun run feedback:code <PR 번호>`
 - 문서 교정안 조회·평가: `bun run feedback:docs list unrated`, `bun run feedback:docs vote <ID> <up|down> [이유]`
+- 한국어 참고 자료 조회: `bun run feedback:docs refs Switch checked` 또는 `bun run feedback:docs refs 입력 오류`. 실시간 웹 검색이 아니라 검토해 둔 한국어 자료에서 주제에 맞는 설명과 원문 링크를 최대 6개 표시합니다.
+
+문서 리뷰는 파일 경로와 추가된 본문에 맞춰 참고 자료를 고릅니다. 교정안에 인용한 자료만 `references`로 표시합니다. 예를 들어 [KRDS 토글 스위치](https://www.krds.go.kr/html/site/component/component_06_07.html)와 [TDS Switch](https://tossmini-docs.toss.im/tds-mobile/components/switch)는 상태를 설명하는 예시이고, [React 한국어 input](https://ko.react.dev/reference/react-dom/components/input)은 제어값과 초기값을 구분하는 참고 자료입니다. 인라인 코드, 영문 식별자, 수치나 마크다운 링크 대상이 바뀌는 교정은 제외합니다.
 
 문서 교정은 [humanizer-ko](https://github.com/rkttu/humanizer-ko)의 절차를 따릅니다. 국내 디자인 시스템 문서는 용례를 참고하는 데 쓰며, DaleUI의 API와 동작을 판단하는 근거로 쓰지 않습니다.
 

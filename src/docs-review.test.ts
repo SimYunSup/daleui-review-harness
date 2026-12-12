@@ -1,6 +1,36 @@
 import {expect,test} from 'bun:test';
 import {reviewDocs} from './docs-review';
 
+test('한국어 참고 자료를 제한하고 기술 정보가 달라진 제안만 제외한다',async()=>{
+  const original='`checked`를 3초 동안 [유지](/guide)해 보세요.';
+  const rewrite='`checked`를 3초 동안 [유지](/guide)합니다.';
+  const pair={original,rewrite,reason:'종결형을 맞춥니다.',sources:['TDS Switch']};
+  const query=async(args:string[])=>{
+    if(args[1]==='list')return JSON.stringify([{number:7,headRefOid:'a',author:{login:'editor'}}]);
+    if(args[0]==='api')return JSON.stringify([[
+      {filename:'Switch.mdx',patch:'+'+original},
+      {filename:'examples.md',patch:'+```tsx\n+const label = \"버튼\";\n+```\n+> 인용\n+<Button>확인</Button>'}
+    ]]);
+    return 'a';
+  };
+  const reports:Record<string,unknown>[]=[];
+  const prompts:string[]=[];
+  await reviewDocs({state:{},report:r=>reports.push(r)},query,async prompt=>{
+    prompts.push(prompt);
+    return JSON.stringify([
+      {...pair,sources:['TDS Button']},
+      ...['defaultChecked','4초','/other'].map((value,i)=>({...pair,rewrite:rewrite.replace(['checked','3초','/guide'][i],value)})),
+      pair
+    ]);
+  });
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain('React 한국어 input');
+  expect(prompts[0]).not.toContain('TDS Button');
+  expect(reports[0].suggestions).toEqual([expect.objectContaining({original,rewrite,references:[
+    expect.objectContaining({title:'TDS Switch',url:'https://tossmini-docs.toss.im/tds-mobile/components/switch'})
+  ]})]);
+});
+
 test('records only other authors’ documentation suggestions, once per stable revision',async()=>{
   const state = {}, reports:Record<string,unknown>[] = [], calls:string[][] = [];
   const ctx={state,report:(r:Record<string,unknown>)=>reports.push(r)};

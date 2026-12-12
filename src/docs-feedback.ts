@@ -1,12 +1,14 @@
 import {Database} from 'bun:sqlite';
 import {existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
+import {referencesFor} from './docs-references';
 
-const usage = 'Usage: docs-feedback list [unrated|up|down] | rejected | vote <id> <up|down> [reason]';
+const usage = 'Usage: docs-feedback refs <topic> | list [unrated|up|down] | rejected | vote <id> <up|down> [reason]';
 type Rating = 'unrated'|'up'|'down';
 interface Entry {
   id:string; repo:string; pr:number; head:string; file:string;
   original:string; rewrite:string; reason:string; rating:Rating; voteReason:string|null;
+  references?:ReturnType<typeof referencesFor>;
 }
 
 export function docsFeedback(stateDir:string, args:string[]):Entry[] {
@@ -34,7 +36,7 @@ export function docsFeedback(stateDir:string, args:string[]):Entry[] {
     db.exec(`CREATE TEMP VIEW suggestions AS SELECT s.value->>'$.id' AS id, e.body->>'$.repo' AS repo,
       e.body->>'$.pr' AS pr, e.body->>'$.head' AS head, s.value->>'$.file' AS file,
       s.value->>'$.original' AS original, s.value->>'$.rewrite' AS rewrite, s.value->>'$.reason' AS reason,
-      MAX(e.id) AS latest, s.key AS position
+      s.value->'$.references' AS citations, MAX(e.id) AS latest, s.key AS position
       FROM docs.evidence e, json_each(e.body,'$.suggestions') s
       WHERE json_type(s.value,'$.id')='text' GROUP BY s.value->>'$.id'`);
     if (command === 'vote') {
@@ -43,15 +45,18 @@ export function docsFeedback(stateDir:string, args:string[]):Entry[] {
       if (!result.changes) throw Error(`Unknown suggestion: ${arg}`);
     }
     const filter = command === 'vote' ? 'WHERE s.id=?' : rating ? "WHERE COALESCE(v.rating,'unrated')=?" : '';
-    return db.query<Entry,string[]>(`SELECT s.id,repo,pr,head,file,original,rewrite,s.reason,
+    return db.query<Entry & {citations:string|null},string[]>(`SELECT s.id,repo,pr,head,file,original,rewrite,s.reason,citations,
       COALESCE(v.rating,'unrated') AS rating,v.reason AS voteReason FROM suggestions s LEFT JOIN votes v ON s.id=v.id
-      ${filter} ORDER BY latest DESC,position`).all(...(command === 'vote' ? [arg] : rating ? [rating] : []));
+      ${filter} ORDER BY latest DESC,position`).all(...(command === 'vote' ? [arg] : rating ? [rating] : []))
+      .map(({citations,...entry})=>citations ? {...entry,references:JSON.parse(citations)} : entry);
   } finally {db.close();}
 }
 
 if (import.meta.main) {
   try {
     const stateDir = resolve(process.env.DALEUI_STATE_DIR ?? join(import.meta.dir,'../.harness'));
-    console.log(JSON.stringify(docsFeedback(stateDir,process.argv.slice(2)),null,2));
+    const args = process.argv.slice(2);
+    const result = args[0]==='refs' && args.length>1 ? referencesFor('',args.slice(1).join(' ')) : docsFeedback(stateDir,args);
+    console.log(JSON.stringify(result,null,2));
   } catch (error) {console.error(error instanceof Error ? error.message : String(error)); process.exitCode=1;}
 }
