@@ -9,9 +9,13 @@
   },
   "scripts": {
     "contract": "bun src/contract.ts",
+    "skills:install": "bun src/install-skills.ts",
     "eval:skill": "bun src/skill-eval.ts",
     "feedback:code": "bun src/code-feedback.ts",
     "feedback:docs": "bun src/docs-feedback.ts",
+    "probe:upstream": "bun src/upstream.ts",
+    "explore:switch": "bun src/switch-goal.ts",
+    "explore:browser": "bun src/browser-cli.ts",
     "typecheck": "bun --bun tsc --noEmit",
     "test": "bun test"
   },

@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>목표 탐색 보고서</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0 auto;
+        max-width: 1080px;
+        padding: clamp(18px, 5vw, 56px);
+        background: #f5f6f8;
+        color: #19263c;
+        font:
+          16px/1.55 system-ui,
+          sans-serif;
+        overflow-wrap: anywhere;
+      }
+      header,
+      summary,
+      li {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      header {
+        justify-content: space-between;
+        border-bottom: 2px solid;
+        padding-bottom: 20px;
+      }
+      h1,
+      h2,
+      h3,
+      p,
+      ol {
+        margin: 0;
+      }
+      h1 {
+        font-size: 1.6rem;
+        letter-spacing: -0.04em;
+      }
+      h2 {
+        font-size: 1.25rem;
+      }
+      p,
+      small {
+        color: #53617a;
+      }
+      label {
+        cursor: pointer;
+      }
+      input {
+        max-width: 100%;
+      }
+      input::file-selector-button {
+        color: white;
+        background: #254baa;
+        border: none;
+        border-radius: 7px;
+        padding: 12px 16px;
+        margin-right: 10px;
+        cursor: pointer;
+      }
+      section {
+        margin-top: 32px;
+      }
+      details {
+        background: white;
+        border: 1px solid #d9dee9;
+        border-radius: 10px;
+        margin-top: 12px;
+      }
+      summary {
+        padding: 16px;
+        cursor: pointer;
+      }
+      summary::before {
+        content: '+';
+        color: #254baa;
+        font: bold 20px monospace;
+      }
+      details[open] > summary::before {
+        content: '−';
+      }
+      summary strong {
+        flex: 1 1 180px;
+      }
+      details p {
+        margin: 0 16px 12px;
+      }
+      ol {
+        padding: 0;
+      }
+      li {
+        padding: 16px;
+        border-top: 1px solid #e8ebf1;
+        align-items: baseline;
+      }
+      li strong {
+        flex: 1 1 150px;
+      }
+      dl {
+        margin: 0;
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 4px 16px;
+        flex-basis: 100%;
+        font-size: 0.93rem;
+      }
+      dt {
+        color: #596781;
+      }
+      dd {
+        white-space: pre-wrap;
+        margin: 0;
+      }
+      span {
+        font-size: 0.83rem;
+        font-weight: 650;
+        border-radius: 6px;
+        padding: 3px 10px;
+        background: #edf1f7;
+        color: #445471;
+      }
+      .pass {
+        background: #dff6ee;
+        color: #096247;
+      }
+      .fail,
+      .error {
+        background: #ffe8e7;
+        color: #a02628;
+      }
+      .skipped {
+        background: #fff0d0;
+        color: #834800;
+      }
+      nav {
+        padding-top: 18px;
+        display: flex;
+        gap: 20px;
+        flex-wrap: wrap;
+      }
+      h3 {
+        font-size: 1rem;
+      }
+      .map,
+      .comparison,
+      .evidence {
+        padding: 14px 16px;
+        background: #f5f8fd;
+        border-radius: 8px;
+      }
+      .map {
+        margin: 0 16px 16px;
+      }
+      .comparison {
+        background: white;
+        margin: 10px 0;
+        border-left: 4px solid #254baa;
+      }
+      .comparison details,
+      .map details {
+        margin-top: 8px;
+      }
+      section > details > dl,
+      .comparison dl,
+      .map dl {
+        padding: 0 16px 14px;
+      }
+      .comparison dt,
+      .map dt {
+        max-width: 9em;
+      }
+      .edge {
+        display: grid;
+        grid-template-columns: 4.5em minmax(0, 1fr) 1em 4.5em;
+        align-items: center;
+        text-align: center;
+        gap: 10px;
+        padding-top: 8px;
+        font-size: 0.88rem;
+      }
+      .edge div {
+        border-bottom: 1px solid #b7c6e4;
+        padding: 3px;
+      }
+      button {
+        background: white;
+        color: #254baa;
+        border: 1px solid #a2b8e5;
+        border-radius: 6px;
+        font: inherit;
+        font-weight: 650;
+        padding: 5px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: #e4ecff;
+      }
+      .evidence {
+        width: 100%;
+        margin: 0;
+      }
+      .evidence summary {
+        padding: 0;
+      }
+      .evidence img {
+        display: block;
+        max-width: 100%;
+        height: auto;
+        margin: 12px 0;
+        border: 1px solid #d9dee9;
+      }
+      .evidence h3 {
+        margin-top: 12px;
+      }
+      pre {
+        font: 0.88rem/1.55 ui-monospace, monospace;
+        white-space: pre-wrap;
+        background: white;
+        border-radius: 6px;
+        padding: 10px;
+        margin: 4px 0;
+        max-height: 22em;
+        overflow: auto;
+      }
+      @media (max-width: 540px) {
+        .map {
+          margin: 0 6px 10px;
+          padding: 10px;
+        }
+        .edge {
+          gap: 4px;
+          grid-template-columns: 3em minmax(0, 1fr) 1em 3em;
+        }
+        .map dl,
+        .comparison dl {
+          grid-template-columns: 1fr;
+        }
+        dt:not(:first-child) {
+          margin-top: 5px;
+        }
+      }
+      [hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>목표 탐색 보고서</h1>
+        <p>탐색 JSON을 선택하세요. 파일은 이 브라우저에서만 읽습니다.</p>
+        <p>같은 컴포넌트의 기록을 여러 개 선택하면 시간순으로 비교합니다.</p>
+      </div>
+      <input type="file" multiple accept=".json" aria-label="탐색 결과 선택" />
+    </header>
+    <nav hidden>
+      <strong id="counts"></strong>
+      <label><input type="checkbox" /> 실패 · 오류 · 미실행 단계만</label>
+    </nav>
+    <main aria-live="polite"></main>
+    <script>
+      const labels = { pass: '통과', fail: '실패', error: '실행 오류', skipped: '미실행', observed: '관찰' };
+      const files = document.querySelector('[type=file]');
+      const filter = document.querySelector('[type=checkbox]');
+      const main = document.querySelector('main');
+      const nav = document.querySelector('nav');
+      function add(parent, tag, text, style) {
+        const el = document.createElement(tag);
+        if (text != null) el.textContent = text;
+        if (style) el.className = style;
+        parent.append(el);
+        return el;
+      }
+      function facts(parent, entries) {
+        const list = add(parent, 'dl');
+        for (const [key, value] of entries) {
+          if (value == null || value === '') continue;
+          add(list, 'dt', key);
+          add(list, 'dd', value);
+        }
+      }
+
+      function showEvidence(row, state, snapshot) {
+        const panel = add(row, 'details', null, 'evidence');
+        add(panel, 'summary', `${state} · ${snapshot.story} · 화면과 상태 보기`);
+        if (snapshot.issues.length) add(row, 'span', `관찰된 문제: ${snapshot.issues.join(', ')}`, 'fail');
+        panel.ontoggle = () => {
+          if (!panel.open) return;
+          panel.ontoggle = null;
+          add(panel, 'small', `상태 ID: ${snapshot.id}`);
+          if (snapshot.screenshot.startsWith('iVBORw0KGgo')) {
+            const image = add(panel, 'img');
+            image.alt = `${snapshot.story} ${state} 화면`;
+            image.onerror = () => {
+              image.replaceWith('화면 이미지를 표시할 수 없습니다.');
+            };
+            image.src = `data:image/png;base64,${snapshot.screenshot}`;
+          } else {
+            add(panel, 'div', '표시할 PNG 화면이 없습니다.');
+          }
+          for (const [name, value] of [
+            ['DOM', snapshot.dom],
+            ['접근성 트리 (ARIA)', snapshot.aria],
+            ['시각 상태', snapshot.visual],
+            ['가능한 행동', snapshot.actions.join('\n')],
+          ]) {
+            add(panel, 'h3', name);
+            add(panel, 'pre', value || '없음');
+          }
+        };
+      }
+
+      function stateButton(parent, item) {
+        const button = add(parent, 'button', item.state);
+        button.title = `${item.index + 1}단계 · ${item.snapshot.id}`;
+        button.setAttribute('aria-label', `${item.state} · ${button.title} 보기`);
+        button.onclick = () => {
+          if (item.row.hidden) {
+            filter.checked = false;
+            applyFilter();
+          }
+          const panel = item.row.querySelector('.evidence');
+          panel.open = true;
+          panel.querySelector('summary').focus();
+          item.row.scrollIntoView({ block: 'start' });
+        };
+      }
+
+      function showMap(panel, steps, list) {
+        const states = new Map();
+        const map = add(panel, 'div', null, 'map');
+        const heading = add(map, 'h3');
+        add(map, 'small', '같은 번호는 같은 상태입니다. 번호를 누르면 해당 단계의 화면과 관찰값을 볼 수 있습니다.');
+        let previous;
+        for (const [index, { action, status, snapshot }] of steps.entries()) {
+          if (!snapshot?.id || status === 'skipped') {
+            previous = null;
+            continue;
+          }
+          if (
+            ![snapshot.id, snapshot.story, snapshot.dom, snapshot.aria, snapshot.visual, snapshot.screenshot].every(
+              (v) => typeof v === 'string',
+            ) ||
+            ![snapshot.issues, snapshot.actions].every((v) => Array.isArray(v) && v.every((s) => typeof s === 'string'))
+          )
+            throw Error();
+          const key = JSON.stringify([snapshot.story, snapshot.id]);
+          if (!states.has(key)) states.set(key, { state: `S${states.size + 1}`, offered: new Set(), tried: new Set() });
+          const node = states.get(key);
+          for (const choice of snapshot.actions) node.offered.add(choice);
+          const item = { ...node, index, snapshot, row: list.children[index] };
+          showEvidence(item.row, item.state, snapshot);
+          const edge = add(map, 'div', null, 'edge');
+          if (previous) {
+            stateButton(edge, previous);
+            if (status !== 'error') previous.tried.add(action);
+          } else {
+            add(edge, 'small', index === 0 ? '시작' : '미확인');
+          }
+          add(edge, 'div', `${index + 1}. ${action}`, status === 'fail' || status === 'error' ? status : '');
+          add(edge, 'b', previous?.state === item.state ? '↺' : '→');
+          stateButton(edge, item);
+          previous = item;
+        }
+        if (!states.size) {
+          map.remove();
+          return;
+        }
+        heading.textContent = `상태 지도 · ${states.size}개 상태`;
+        const missed = [];
+        let total = 0;
+        for (const { state, offered, tried } of states.values()) {
+          const choices = Array.from(offered).filter((action) => !tried.has(action));
+          if (choices.length) missed.push([state, choices.join('\n')]);
+          total += choices.length;
+        }
+        if (total) {
+          const branches = add(map, 'details');
+          add(branches, 'summary', `상태별 미탐색 행동 ${total}개`);
+          facts(branches, missed);
+        } else {
+          add(map, 'small', '미탐색 행동 없음');
+        }
+        panel.insertBefore(map, list);
+      }
+
+      function profileLabel(run) {
+        const { engine, persona, width, height, contrast, reducedMotion } = run.profile;
+        return [
+          run.story,
+          engine,
+          { keyboard: '키보드', mouse: '마우스', touch: '터치' }[persona] ?? persona,
+          `${width} × ${height}`,
+          contrast === 'more' ? '고대비' : '기본 대비',
+          reducedMotion === 'reduce' ? '동작 줄이기' : '기본 동작',
+        ].join(' · ');
+      }
+
+      function showReport(section, report) {
+        if (typeof report.title !== 'string' || !Array.isArray(report.runs) || !report.runs.length) throw Error();
+        add(section, 'h2', report.title);
+        const revision = report.sha ?? report.appSha ?? report.stageSha;
+        const context = [
+          report.basis === 'reference' && '참고 결과',
+          report.component,
+          report.model && `모델 ${report.model}`,
+          report.captured ?? report.startedAt,
+          revision && `버전 ${revision}`,
+        ].filter(Boolean);
+        if (context.length) add(section, 'p', context.join(' · '));
+        if (typeof report.reproduction === 'string') add(section, 'p', `재현: ${report.reproduction}`);
+        if (report.missedBranches?.length) add(section, 'p', `미탐색: ${report.missedBranches.join(', ')}`);
+        if (report.changes) {
+          const changes = add(section, 'details');
+          const heading = add(changes, 'summary');
+          add(heading, 'strong', '저장된 이력 기준 · 회귀 추적');
+          const categories = [
+            ['신규', report.changes.added, 'fail'],
+            ['해소', report.changes.resolved, 'pass'],
+            ['반복', report.changes.recurring, 'fail'],
+            ['미확인', report.changes.unverified, 'skipped'],
+            ['상태 변경', report.changes.changed ?? [], ''],
+          ];
+          for (const [label, items, style] of categories) {
+            add(heading, 'span', `${label} ${items.length}`, items.length ? style : '');
+          }
+          facts(changes, categories.map(([label, items]) => [label, items.join('\n') || '없음']));
+          add(changes, 'p', '해소는 같은 경로를 다시 실행해서 확인한 결과입니다. 반복에는 이전부터 이어진 문제도 포함됩니다.');
+        }
+        const history = add(section, 'div');
+        for (const run of report.runs) {
+          if (typeof run.name !== 'string' || !Array.isArray(run.steps) || !run.steps.length) throw Error();
+          const panel = add(section, 'details', null, 'run');
+          const heading = add(panel, 'summary');
+          add(heading, 'strong', run.profile ? profileLabel(run) : run.name);
+          if (run.classification) {
+            const verdict = { passed: '재현 일치', 'reproducible-failure': '문제 재현', flaky: '재현 불일치', environment: '실행 오류' };
+            add(heading, 'span', verdict[run.classification] ?? run.classification);
+          }
+          if (run.reproduction) add(panel, 'p', `재현: ${run.reproduction}`);
+          const missed = run.missedBranches?.filter((item) => !run.profile || item.startsWith('스토리: '));
+          if (missed?.length) add(panel, 'p', `미탐색: ${missed.join(', ')}`);
+          const list = add(panel, 'ol');
+          const counts = new Map();
+          for (const [i, step] of run.steps.entries()) {
+            const { action, input, expected, actual, status } = step;
+            if (
+              ![action, expected, actual, status].every((v) => typeof v === 'string') ||
+              !Object.hasOwn(labels, status)
+            )
+              throw Error();
+            counts.set(status, (counts.get(status) ?? 0) + 1);
+            const row = add(list, 'li');
+            row.dataset.status = status;
+            add(row, 'small', String(i + 1).padStart(2, '0'));
+            add(row, 'strong', action);
+            add(row, 'span', labels[status], status);
+            facts(row, [
+              ['입력', input],
+              ['기대', expected],
+              ['실제', step.snapshot?.id && status === 'observed' ? '자동 검사에서 문제 미발견' : actual],
+            ]);
+          }
+          for (const [status, count] of counts) add(heading, 'span', `${labels[status]} ${count}`, status);
+          if (run.steps.some((step) => step.snapshot?.id)) showMap(panel, run.steps, list);
+          panel.open = report.runs[0] === run || counts.has('fail') || counts.has('error');
+        }
+        return history;
+      }
+
+      function compare(history, report, prior) {
+        history.className = 'comparison';
+        add(history, 'h3', `선택 파일 비교 · ${prior.file.name} (${prior.report.captured}) → 현재 기록`);
+        add(history, 'small', '같은 스토리와 환경에서 행동 순서가 일치하는 구간만 비교합니다. 미방문은 해소를 뜻하지 않습니다.');
+        const earlier = new Map();
+        for (const run of prior.report.runs) {
+          if (!run.profile) continue;
+          const key = profileLabel(run);
+          if (!earlier.has(key)) earlier.set(key, []);
+          earlier.get(key).push(run);
+        }
+        for (const run of report.runs) {
+          if (!run.profile) continue;
+          const title = profileLabel(run);
+          const before = earlier.get(title)?.shift();
+          if (!before) {
+            add(history, 'div', `새 실행 조건 · ${title}`);
+            continue;
+          }
+          const records = [];
+          let aligned = 0;
+          let regressions = 0;
+          let changed = 0;
+          for (const [index, step] of run.steps.entries()) {
+            const old = before.steps[index];
+            if (!old || old.action !== step.action) break;
+            const a = old.snapshot;
+            const b = step.snapshot;
+            const label = `${index + 1}. ${step.action}`;
+            const delta = [];
+            if (old.status !== step.status) delta.push(`${labels[old.status]} → ${labels[step.status]}`);
+            if (['skipped', 'error'].includes(old.status) || ['skipped', 'error'].includes(step.status)) {
+              records.push([label, `비교 불가 · ${labels[old.status]} → ${labels[step.status]}`]);
+              break;
+            }
+            aligned++;
+            const newIssues = a?.id && b?.id ? b.issues.filter((issue) => !a.issues.includes(issue)) : [];
+            if ((old.status === 'pass' && step.status === 'fail') || newIssues.length) {
+              regressions++;
+              delta.unshift(`회귀 후보${newIssues.length ? `: ${newIssues.join(', ')}` : ''}`);
+            }
+            if (a?.id && b?.id) {
+              if (a.id !== b.id) delta.push(`${a.id} → ${b.id}`);
+              const fields = [];
+              for (const [key, name] of [['dom', 'DOM'], ['aria', 'ARIA'], ['visual', '시각 상태']]) {
+                if (a[key] !== b[key]) fields.push(name);
+              }
+              if (fields.length) delta.push(`${fields.join(', ')} 변경`);
+              if (a.id !== b.id || fields.length) changed++;
+            }
+            if (delta.length) records.push([label, delta.join('\n')]);
+          }
+          const states = (steps) => new Set(steps.map((step) => step.status !== 'skipped' && step.snapshot?.id).filter(Boolean));
+          const past = states(before.steps);
+          const now = states(run.steps);
+          records.push(
+            ['새로 방문', Array.from(now).filter((id) => !past.has(id)).join(', ')],
+            ['이번에 미방문', Array.from(past).filter((id) => !now.has(id)).join(', ')],
+            ['비교 제외 단계', `이전 ${before.steps.length - aligned}개 · 이번 ${run.steps.length - aligned}개`],
+          );
+          const detail = add(history, 'details');
+          const summary = add(detail, 'summary');
+          add(summary, 'strong', title);
+          add(summary, 'span', `비교 ${aligned}단계`);
+          add(summary, 'span', `상태 변경 ${changed}단계`);
+          add(summary, 'span', `회귀 후보 ${regressions}단계`, regressions ? 'fail' : '');
+          facts(detail, records);
+          detail.open = regressions > 0;
+        }
+        for (const [title, missing] of earlier) {
+          if (missing.length) add(history, 'div', `이번에 미실행 · ${title} (${missing.length}회)`);
+        }
+      }
+      function applyFilter() {
+        let shown = 0;
+        const rows = main.querySelectorAll('li');
+        for (const row of rows) {
+          row.hidden = filter.checked && !['fail', 'error', 'skipped'].includes(row.dataset.status);
+          if (!row.hidden) shown++;
+        }
+        for (const panel of main.querySelectorAll('.run')) {
+          panel.hidden = !panel.querySelector('li:not([hidden])');
+          if (filter.checked && !panel.hidden) panel.open = true;
+        }
+        nav.hidden = !rows.length;
+        document.querySelector('#counts').textContent = `전체 ${rows.length}단계 중 ${shown}단계 표시`;
+      }
+      filter.onchange = applyFilter;
+      files.onchange = async () => {
+        const selection = files.files;
+        const entries = [];
+        main.replaceChildren();
+        filter.checked = false;
+        nav.hidden = true;
+        for (const file of selection) {
+          const section = document.createElement('section');
+          try {
+            const report = JSON.parse(await file.text());
+            if (selection !== files.files) return;
+            add(section, 'small', file.name);
+            const history = showReport(section, report);
+            const time = Date.parse(report.captured ?? report.startedAt) || 0;
+            entries.push({ file, section, report, history, time });
+          } catch {
+            section.replaceChildren();
+            add(section, 'p', `${file.name}: 목표 탐색 JSON 형식을 확인하세요.`, 'error');
+            entries.push({ section, time: 0 });
+          }
+        }
+        if (selection !== files.files) return;
+        entries.sort((a, b) => b.time - a.time);
+        const newer = new Map();
+        for (const entry of entries) {
+          const component = entry.report?.component;
+          if (component && entry.time) {
+            const next = newer.get(component);
+            if (next && next.time > entry.time) compare(next.history, next.report, entry);
+            newer.set(component, entry);
+          }
+          main.append(entry.section);
+        }
+        applyFilter();
+      };
+    </script>
+  </body>
+</html>

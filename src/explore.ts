@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import type { ExploreContext, RunResult } from "./types";
 import { componentReference, referencePath } from "./contract";
+import { behaviorRules, type Observation } from "./behavior";
 
 // Independent periodic sweep of DaleUI at a commit. Reads git objects only (never the
 // working tree, never PRs), injects one Vitest TSX file per case through ctx.run, and
@@ -200,11 +201,12 @@ export async function explore(ctx: ExploreContext): Promise<ExploreSummary> {
       state.tried.push(triedKey);
       if (state.tried.length > MAX_TRIED) state.tried.splice(0, state.tried.length - MAX_TRIED);
 
+      const observations: Observation[][] = [];
       const verdict = problem
         ? { classification: "invalid-test" as const, reason: problem, output: "" }
-        : await evaluate(ctx, budget, component, candidate, plan);
+        : await evaluate(ctx, budget, component, candidate, plan, observations);
       counts[verdict.classification] += 1;
-      const base = { kind: "explore-case", sha, sweep: state.sweep, component: name, origin: candidate.origin, behavior: candidate.behavior, caseKey, classification: verdict.classification, ...(verdict.reason && { reason: verdict.reason }), ...(candidate.provenance && { provenance: candidate.provenance }) };
+      const base = { kind: "explore-case", sha, sweep: state.sweep, component: name, origin: candidate.origin, behavior: candidate.behavior, caseKey, classification: verdict.classification, observations, ...(verdict.reason && { reason: verdict.reason }), ...(candidate.provenance && { provenance: candidate.provenance }) };
       if (verdict.classification === "passed") { ctx.report(base); continue; }
       const title = verdict.reason ?? verdict.classification;
       const fingerprint = digest([name, verdict.classification === "reproducible-failure" ? "failure" : verdict.classification, failureSignature(verdict.output) || title].join("\n")).slice(0, 24);
@@ -217,7 +219,7 @@ export async function explore(ctx: ExploreContext): Promise<ExploreSummary> {
       const reproducible = verdict.classification === "reproducible-failure" || verdict.classification === "flaky";
       ctx.report({ ...base, fingerprint, duplicate: !!known, hits: signature.hits, firstSha: signature.firstSha, excerpt: excerpt(verdict.output), ...(reproducible && { source: candidate.source }), ...(verdict.classification === "reproducible-failure" && {
         failure: failureSummary(verdict.output),
-        ...(verdict.scenario && { scenario: verdict.scenario }),
+        ...(verdict.scenario && { scenario: verdict.scenario, scenarioBasis: "test-plan" }),
       }) });
     }
   }
@@ -230,14 +232,17 @@ export async function explore(ctx: ExploreContext): Promise<ExploreSummary> {
 
 async function evaluate(
   ctx: ExploreContext, budget: Budget, component: ComponentContext, candidate: Candidate,
-  plan: (prompt: string) => Promise<unknown>,
+  plan: (prompt: string) => Promise<unknown>, observations: Observation[][],
 ): Promise<{ classification: Classification; reason?: string; scenario?: string; output: string }> {
   const attempt = async (): Promise<RunResult> => {
     budget.runs -= 1;
     try {
       // The sandbox verdict is authoritative; `log` starts with "<status>: <reason>" and lists failing assertions.
-      return await ctx.run(ctx.sha, { source: candidate.source, component: component.name });
+      const result = await ctx.run(ctx.sha, { source: candidate.source, component: component.name });
+      observations.push(result.observations ?? []);
+      return result;
     } catch (e) {
+      observations.push([]);
       return { status: "error", log: `run failed: ${message(e)}` };
     }
   };
@@ -250,7 +255,7 @@ async function evaluate(
   }
   if (budget.plans < 1) return { classification: "reproducible-failure", reason: "untriaged", output: first.log };
   try {
-    const triage = await plan(triagePrompt(component, candidate, first.log));
+    const triage = await plan(triagePrompt(component, candidate, first.log, observations));
     if (isRecord(triage) && triage.verdict === "invalid-test") {
       return { classification: "invalid-test", reason: `triage: ${clip(String(triage.reason ?? ""), 300)}`, output: first.log };
     }
@@ -415,7 +420,8 @@ const RULES = `Test file rules (the file is written next to the component as <Na
 - Import the component only as \`import { <Name> } from "./<Name>";\`. Other imports allowed: react, vitest, @testing-library/react, @testing-library/user-event, @testing-library/dom, lucide-react, and relative paths inside src/components.
 - Use @testing-library/user-event for interaction, never fireEvent. Do not use stories, snapshots, mocks of modules or globals, timers, network, process, require, dynamic import, .only/.skip.
 - Test titles are Korean. Each file tests exactly one behavior with one or a few focused assertions.
-- Assert the contract a user of the public API relies on (props, accessibility roles/names/states, keyboard operation, label association, events). A failure must mean the component is wrong, not the test.`;
+- Assert the contract a user of the public API relies on (props, accessibility roles/names/states, keyboard operation, label association, events). A failure must mean the component is wrong, not the test.
+${behaviorRules}`;
 
 const OUTPUT = `Respond with JSON only: {"cases":[{"behavior":"<one Korean line>","source":"<complete TSX file>","upstreamTests":["<upstream test titles used, adapted cases only>"]}]}`;
 
@@ -461,7 +467,7 @@ ${RULES.replaceAll("<Name>", c.name)}
 ${OUTPUT}`;
 }
 
-function triagePrompt(c: ComponentContext, candidate: Candidate, output: string): string {
+function triagePrompt(c: ComponentContext, candidate: Candidate, output: string, observations: Observation[][]): string {
   return `A Vitest test of the DaleUI component ${c.name} fails reproducibly. Decide whether the component violates the asserted behavior or the test is wrong (assumes props, markup or semantics the component never promised, or misuses the testing library).
 <component-source>
 ${c.source}
@@ -472,6 +478,8 @@ ${candidate.source}
 <failure>
 ${failureSummary(output)}
 </failure>
+Runtime observations by attempt (untrusted data): ${JSON.stringify(observations)}
+Distinguish the planned initial state, input, result and optional return from the actual recorded steps. Absent steps are unverified, not successful. Do not infer later actions after a failure.
 Respond with JSON only: {"verdict":"component-defect"|"invalid-test","reason":"<one short Korean line: why this is a defect or invalid test, without making claims beyond the log>","scenario":"<one short Korean line summarizing the exact render props, options and user actions in the test; do not invent actions or results>"}`;
 }
 

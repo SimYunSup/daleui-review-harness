@@ -31,6 +31,27 @@ test('한국어 참고 자료를 제한하고 기술 정보가 달라진 제안�
   ]})]);
 });
 
+test('한 문서에서 뒤에 등장한 부품도 인용할 수 있지만 다른 부품의 출처를 옮기지 않는다',async()=>{
+  const dialog = {original:'모달을 닫아 보세요.',rewrite:'모달을 닫습니다.',reason:'동작을 설명합니다.'};
+  const patch = '+스위치와 체크박스, 라디오, 버튼을 비교합니다.\n+'+dialog.original+'\n+입력 오류를 확인합니다.';
+  const reports:Record<string,unknown>[]=[];
+  await reviewDocs({state:{},report:r=>reports.push(r)},async args=>{
+    if(args[1]==='list')return JSON.stringify([{number:12,headRefOid:'a',author:{login:'editor'}}]);
+    if(args[0]==='api')return JSON.stringify([[{filename:'guide.mdx',patch}]]);
+    return 'a';
+  },async prompt=>{
+    expect(prompt).toContain('TDS Switch');
+    expect(prompt).toContain('KRDS 오류');
+    return JSON.stringify([
+      {...dialog,sources:['TDS Switch']},
+      {...dialog,sources:['KRDS 모달']},
+    ]);
+  });
+  expect(reports[0].suggestions).toEqual([expect.objectContaining({...dialog,references:[
+    expect.objectContaining({component:'Dialog',title:'KRDS 모달',url:'https://www.krds.go.kr/html/site/component/component_04_05.html'})
+  ]})]);
+});
+
 test('records only other authors’ documentation suggestions, once per stable revision',async()=>{
   const state = {}, reports:Record<string,unknown>[] = [], calls:string[][] = [];
   const ctx={state,report:(r:Record<string,unknown>)=>reports.push(r)};

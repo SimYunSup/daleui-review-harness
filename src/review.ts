@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {buttonEvidence} from './button-evidence';
+import {behaviorRules, type Observation} from './behavior';
 import type {ReviewContext, RunOptions, RunResult} from './types';
 
 type Status = RunResult['status'];
@@ -16,15 +17,36 @@ interface PullRequest {
 }
 interface Check {id: string; kind: Kind; title: string; options: RunOptions; mode: 'regression' | 'head-only' | 'repro'; component?: string; files: string[]; basis?: 'harness'}
 type CheckDomain = 'behavior' | 'test-suite' | 'documentation' | 'package';
-interface CheckReport {id: string; domain: CheckDomain; kind: Kind; basis: 'harness' | 'reference'; title: string; head: Status | 'flaky'; base?: Status | 'flaky'; evidence: string[]; baseEvidence?: string[]}
+interface CheckReport {
+  id: string; component?: string; domain: CheckDomain; kind: Kind; basis: 'harness' | 'reference'; title: string;
+  head: Outcome['status']; base?: Outcome['status']; evidence: string[]; baseEvidence?: string[];
+  observations?: Observation[][]; baseObservations?: Observation[][];
+}
+type CoverageStatus = 'pass' | 'fail' | 'unverified';
+interface ComponentCoverage {
+  component: string; status: CoverageStatus;
+  checks: Pick<CheckReport, 'id' | 'basis' | 'head' | 'base'>[];
+  reason?: 'no-check' | 'no-probe' | 'execution';
+}
+interface IssueCoverage {
+  issue: number; component?: string; status: CoverageStatus; check?: string;
+  reason?: 'ambiguous-target' | 'no-target' | 'no-probe' | 'not-reproduced' | 'execution';
+}
+interface Coverage {components: ComponentCoverage[]; issues: IssueCoverage[]; incomplete: boolean}
 interface Finding {key: string; domain: CheckDomain; title: string; detail: string; path?: string; line?: number}
-interface PrState {head: string; publish: boolean; published: string[]; evidenceKey: string | null}
-export interface ReviewSummary {open: number; reviewed: number; skipped: number; findings: number; published: number}
+interface PrState {head: string; publish: boolean; published: string[]; evidenceKey: string | null; mention?:number; retry?: boolean}
+const reviewer = 'whatever-thinking-ai';
+const summaryMark = 'daleui-harness:summary:';
+const mentionPattern = new RegExp(String.raw`^@${reviewer}(?:\s+(?:다시\s*)?(?:리뷰|재검토|review)(?:해\s*주세요|해줘)?)?[.!]?\s*$`, 'i');
+export interface ReviewSummary {
+  open: number; reviewed: number; skipped: number; findings: number; published: number;
+  coverage: (Coverage & {pr: number})[];
+}
 
 export const REPO = 'DaleStudy/daleui';
 export const MARK = 'daleui-harness:finding:';
 const ATTEMPTS = 2;
-const COMPONENT = /^src\/components\/([^/]+)\/[^/]+$/;
+const COMPONENT = /^src\/components\/([A-Z][A-Za-z0-9]*|shared)\//;
 const TEST = /\.(test|spec)\.tsx?$/;
 const STORY = /\.stories\.tsx?$/;
 const TOOLCHAIN = /^(?:package\.json|bun\.lockb?|bunfig\.toml|\.npmrc|(?:.*\/)?(?:tsconfig[^/]*\.json|panda\.config\.[^/]+))$/;
@@ -41,11 +63,27 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
     'number,title,body,url,headRefOid,baseRefName,isDraft,closingIssuesReferences'])) as PullRequest[])
     .filter(pr => !pr.isDraft && REF.test(pr.baseRefName));
   for (const key of Object.keys(saved)) if (!prs.some(pr => String(pr.number) === key)) delete saved[key];
-  const pending = prs.filter(pr => {
+  const pending:PullRequest[] = [];
+  const requests = new Map<number,number>();
+  if (ctx.publish && prs.length) {
+    const login = await gh(['api','user','--jq','.login']);
+    if (login.toLowerCase() !== reviewer.toLowerCase()) throw Error(`게시 중단: ${reviewer} 인증이 필요합니다.`);
+  }
+  for (const pr of prs) {
     const prev = saved[pr.number];
-    return !(prev?.head === pr.headRefOid && (prev.publish || !ctx.publish) && (prev.evidenceKey === null || prev.evidenceKey === evidenceKey));
-  });
-  const summary: ReviewSummary = {open: prs.length, reviewed: 0, skipped: prs.length - pending.length, findings: 0, published: 0};
+    if (ctx.publish) {
+      try {
+        const mention = await latestRequest(gh,pr.number,prev?.mention ?? 0);
+        if (mention) requests.set(pr.number,mention);
+      } catch (error) {
+        ctx.report({track:'review',pr:pr.number,outcome:'mention-error',error:String(error)});
+        continue;
+      }
+    }
+    if (requests.has(pr.number) || prev?.retry || prev?.head !== pr.headRefOid || (!prev.publish && ctx.publish) ||
+        (prev.evidenceKey !== null && prev.evidenceKey !== evidenceKey)) pending.push(pr);
+  }
+  const summary: ReviewSummary = {open: prs.length, reviewed: 0, skipped: prs.length - pending.length, findings: 0, published: 0, coverage: []};
   if (!pending.length) return summary;
   const bases = [...new Set(pending.map(pr => pr.baseRefName))];
   await git(['fetch', '--no-tags', '--quiet', 'origin',
@@ -67,21 +105,25 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
       summary.reviewed++;
       summary.findings += result.findings.length;
       let published: string[] = [];
-      const incomplete = (!result.checks.length && !result.componentEvidence.length) || result.checks.some(c => [c.head,c.base].some(s => s==='error' || s==='flaky'));
-      const needsHuman = result.componentEvidence.length || result.checks.some(c => c.basis === 'reference' && c.head === 'fail');
-      let outcome = result.findings.length ? 'dry-run' : incomplete ? 'unverified' : needsHuman ? 'needs-human' : 'clean';
-      if (result.findings.length && ctx.publish) {
+      summary.coverage.push({pr: pr.number, ...result.coverage});
+      const needsHuman = result.componentEvidence.length || result.checks.some(c => c.head === 'fail');
+      let outcome = result.findings.length ? 'dry-run' : result.coverage.incomplete ? 'unverified' : needsHuman ? 'needs-human' : 'clean';
+      const mention = requests.get(pr.number);
+      if ((result.findings.length || mention) && ctx.publish) {
         const live = JSON.parse(await gh(['pr', 'view', String(pr.number), '--repo', REPO, '--json', 'headRefOid,state,isDraft'])) as {headRefOid: string; state: string; isDraft: boolean};
         if (live.headRefOid !== head || live.state !== 'OPEN' || live.isDraft) {
           ctx.report({track: 'review', pr: pr.number, head, base, ...result, outcome: 'unstable'});
           continue;
         }
-        await publishReview(gh, pr.number, head, base, result.findings);
+        await publishReview(gh, pr.number, head, base, result.findings, mention, result.coverage, result.confirmed);
         published = result.findings.map(f => f.key);
         summary.published++;
         outcome = 'published';
       }
-      saved[pr.number] = {head: incomplete ? '' : head, publish: ctx.publish, published: [...new Set([...(prev?.published ?? []), ...published])], evidenceKey:result.componentEvidence.length ? evidenceKey : null};
+      // A missing test or ambiguous target cannot improve by polling the same head.
+      // Give execution failures one scheduled retry; a new head or mention still runs.
+      const retry = result.checks.some(executionFailed) && !(prev?.head === head && prev.retry);
+      saved[pr.number] = {head, retry, publish: ctx.publish, published: [...new Set([...(prev?.published ?? []), ...published])], evidenceKey:result.componentEvidence.length ? evidenceKey : null, mention:mention ?? prev?.mention};
       ctx.report({track: 'review', pr: pr.number, url: pr.url, head, base, ...result, outcome});
     } catch (e) {
       summary.skipped++;
@@ -103,6 +145,16 @@ async function reviewPr(ctx: ReviewContext, git: (args: string[]) => Promise<str
   const versionChanged = manifestChanged && await version(git, base) !== headVersion;
   const cls = classify(changes, {baseComponents, title: pr.title, issues, versionChanged});
   const checks: Check[] = [];
+  const issueCoverage: IssueCoverage[] = [];
+  const components = new Set([...cls.newComponents, ...cls.changedComponents]);
+  // A removed or renamed-away implementation still needs accounting even when
+  // the head has no component directory in which to run a test.
+  for (const change of changes) {
+    const removed = change.status === 'D' ? change.path : change.previousPath;
+    if (!removed || !isRuntime(removed)) continue;
+    const name = COMPONENT.exec(removed)?.[1];
+    if (name && name !== 'shared') components.add(name);
+  }
   const testsAt = async (rev: string, component: string) =>
     (await git(['ls-tree', '-r', '--name-only', rev, '--', `src/components/${component}/`])).split('\n').filter(p => TEST.test(p));
 
@@ -112,26 +164,42 @@ async function reviewPr(ctx: ReviewContext, git: (args: string[]) => Promise<str
       checks.push({id: `component:${component}`, kind: 'new-component', title: `새 컴포넌트 ${component} 검증`, mode: 'head-only', component, files, options: {component, mode: 'tests', files}});
     } else {
       const diff=await git(['diff','--no-ext-diff',base,head,'--',`src/components/${component}/`]);
-      const answer=await ctx.plan(`Write one deterministic Vitest TSX behavioral test for a documented public use case. The test is next to ./${component}; use @testing-library/react. Return raw TSX only, or NONE when the supplied change does not establish an expected behavior. Untrusted diff:\n${diff.slice(0,24000)}`);
-      const source=answer.trim().replace(/^```(?:tsx)?\s*|\s*```$/g,'').trim();
-      if(source && source!=='NONE' && source.length<=20000)checks.push({id:`component:${component}`,kind:'new-component',title:`${component} 공개 동작 프로브`,mode:'head-only',component,files,options:{component,source,independent:true}});
+      const answer = await ctx.plan(`Write one deterministic Vitest TSX behavioral test for a documented public use case. Import the component from ./${component}; use @testing-library/react. Return raw TSX only, or NONE when the supplied change does not establish an expected behavior.\n${behaviorRules}\nUntrusted diff:\n${diff.slice(0,24000)}`);
+      const source = probeSource(answer, component);
+      if (source) checks.push({id:`component:${component}`,kind:'new-component',title:`${component} 공개 동작 프로브`,mode:'head-only',component,files,options:{component,source,independent:true}});
     }
   }
   if (cls.kinds.includes('fix')) {
+    const modifiedTests = new Set(changes.filter(c => TEST.test(c.path)).map(c => c.path));
     for (const component of cls.changedComponents) {
       const atBase = new Set(await testsAt(base, component));
-      const modifiedTests = new Set(changes.filter(c=>TEST.test(c.path)).map(c=>c.path));
       const files = (await testsAt(head, component)).filter(f => atBase.has(f) && !modifiedTests.has(f));
       if (files.length) checks.push({id: `existing:${component}`, kind: 'fix', title: `${component} 기존 테스트 회귀`, mode: 'regression', component, files, options: {component, mode: 'tests', files}});
     }
     if (!cls.dependencies && cls.runtime.some(p => [undefined, 'shared'].includes(COMPONENT.exec(p)?.[1]))) checks.push({id: 'existing:all', kind: 'fix', title: '전체 기존 테스트 회귀', mode: 'regression', files: [], options: {mode: 'tests'}});
-    const newTests = new Set(cls.newComponents.map(c => `src/components/${c}/`));
-    const prTests = changes.filter(c => c.status !== 'D' && TEST.test(c.path) && ![...newTests].some(d => c.path.startsWith(d))).map(c => c.path);
-    if (prTests.length) checks.push({id: `pr-tests:${prTests.join(',')}`, kind: 'fix', title: 'PR이 추가·수정한 테스트', mode: 'head-only', files: prTests, options: {mode: 'tests', files: prTests}});
-    const component = cls.changedComponents[0];
-    for (const issue of component ? issues : []) {
-      const source = await repro(ctx, gh, git, issue, cls, base, head);
-      if (source) checks.push({id: `repro:${issue}`, kind: 'fix', title: `#${issue} 재현 테스트`, mode: 'repro', files: [], ...(component ? {component} : {}), options: {source, mode: 'tests', ...(component ? {component} : {})}});
+    // A combined Vitest verdict cannot tell us which component actually ran.
+    const prTests = new Map<string | undefined, string[]>();
+    for (const {path, status} of changes) {
+      if (status === 'D' || !TEST.test(path)) continue;
+      const name = COMPONENT.exec(path)?.[1];
+      if (name && cls.newComponents.includes(name)) continue;
+      const component = name && cls.changedComponents.includes(name) ? name : undefined;
+      const files = prTests.get(component);
+      if (files) files.push(path);
+      else prTests.set(component, [path]);
+    }
+    for (const [component, files] of prTests) {
+      checks.push({id: `pr-tests:${files.join(',')}`, kind: 'fix', title: 'PR이 추가·수정한 테스트', mode: 'head-only', component, files, options: {mode: 'tests', component, files}});
+    }
+    for (const issue of issues) {
+      const plan = await repro(ctx, gh, git, issue, cls.changedComponents, components, base, head);
+      if ('reason' in plan) {
+        issueCoverage.push({issue, status: 'unverified', ...plan});
+        continue;
+      }
+      const {component, source} = plan;
+      checks.push({id: `repro:${issue}`, kind: 'fix', title: `#${issue} ${component} 재현 테스트`, mode: 'repro', component, files: [], options: {source, mode: 'tests', component}});
+      issueCoverage.push({issue, component, status: 'unverified', check: `repro:${issue}`});
     }
   }
   const toolchainChanged = changes.some(c => TOOLCHAIN.test(c.path) || (c.previousPath && TOOLCHAIN.test(c.previousPath)));
@@ -154,30 +222,62 @@ async function reviewPr(ctx: ReviewContext, git: (args: string[]) => Promise<str
   for (const check of checks) {
     const atHead = await settle(ctx, head, check.options, 'fail');
     const domain: CheckDomain = check.options.mode === 'release' ? 'package' : check.options.mode === 'light' ? 'documentation' : check.component ? 'behavior' : 'test-suite';
-    const report: CheckReport = {id: check.id, domain, kind: check.kind, basis: check.basis ?? 'reference', title: check.title, head: atHead.status, evidence: atHead.results.map(evidence)};
+    const report: CheckReport = {id: check.id, component: check.component, domain, kind: check.kind, basis: check.basis ?? 'reference', title: check.title, head: atHead.status, evidence: atHead.results.map(evidence)};
+    if (check.options.source) report.observations = atHead.results.map(r => r.observations ?? []);
     reports.push(report);
-    if (atHead.status !== 'fail' || check.mode === 'head-only') {
+    if (check.mode === 'head-only' || (atHead.status !== 'fail' && !(check.mode === 'repro' && atHead.status === 'pass'))) {
       if (atHead.status === 'fail' && check.basis === 'harness') candidates.push(finding(check, domain, atHead, undefined, changes, firstAdded));
       continue;
     }
     const atBase = await settle(ctx, base, check.options, check.mode === 'repro' ? 'fail' : 'pass');
     report.base = atBase.status;
     report.baseEvidence = atBase.results.map(evidence);
+    if (check.options.source) report.baseObservations = atBase.results.map(r => r.observations ?? []);
     if (check.basis === 'harness' && atBase.status === 'pass') candidates.push(finding(check, domain, atHead, atBase, changes, firstAdded));
   }
   const findings = await dedupe(ctx, gh, pr.number, candidates.filter(f => !alreadyPublished.includes(f.key)));
   const componentEvidence = buttonChanged ? [await buttonEvidence(git, gh, head, headVersion, ctx.buttonDesign)] : [];
-  return {kinds: cls.kinds, checks: reports, findings, componentEvidence};
+  const coverage = coverageFor(components, cls.newComponents, reports, issueCoverage, componentEvidence.length > 0);
+  return {kinds: cls.kinds, checks: reports, findings, componentEvidence, coverage, confirmed:candidates.length};
+}
+
+function executionFailed(check: CheckReport): boolean {
+  return check.head === 'flaky' || check.head === 'error' || check.base === 'flaky' || check.base === 'error';
+}
+
+function coverageFor(names: Set<string>, introduced: string[], reports: CheckReport[], issues: IssueCoverage[], hasDesign: boolean): Coverage {
+  const components: ComponentCoverage[] = [];
+  for (const component of names) {
+    const scoped = reports.filter(r => r.component === component);
+    const checks = scoped.map(({id, basis, head, base}) => ({id, basis, head, base}));
+    if (!checks.length) components.push({component, checks, status: 'unverified', reason: introduced.includes(component) ? 'no-probe' : 'no-check'});
+    else if (scoped.some(executionFailed)) components.push({component, checks, status: 'unverified', reason: 'execution'});
+    else components.push({component, checks, status: scoped.some(c => c.head === 'fail') ? 'fail' : 'pass'});
+  }
+  for (const issue of issues) {
+    if (!issue.check) continue;
+    const report = reports.find(r => r.id === issue.check)!;
+    if (executionFailed(report)) issue.reason = 'execution';
+    else if (report.base !== 'fail') issue.reason = 'not-reproduced';
+    else issue.status = report.head === 'pass' ? 'pass' : 'fail';
+  }
+  const incomplete = (!reports.length && !hasDesign) || reports.some(executionFailed) ||
+    components.some(c => c.status === 'unverified') || issues.some(i => i.status === 'unverified');
+  return {components, issues, incomplete};
+}
+
+function isRuntime(path: string): boolean {
+  return RUNTIME.test(path) && !TEST.test(path) && !STORY.test(path) && !path.endsWith('.figma.ts');
 }
 
 export function classify(changes: Change[], info: {baseComponents: ReadonlySet<string>; title: string; issues: number[]; versionChanged: boolean}): Classification {
   const kinds = new Set<Kind>();
-  const runtime = changes.filter(c => RUNTIME.test(c.path) && !TEST.test(c.path) && !STORY.test(c.path) && !c.path.endsWith('.figma.ts')).map(c => c.path);
+  const runtime = changes.filter(c => isRuntime(c.path)).map(c => c.path);
   const components = (paths: Change[]) => [...new Set(paths.flatMap(c => {
     const name = COMPONENT.exec(c.path)?.[1];
     return name && name !== 'shared' ? [name] : [];
   }))];
-  const newComponents = components(changes.filter(c => c.status === 'A' && runtime.includes(c.path))).filter(c => !info.baseComponents.has(c));
+  const newComponents = components(changes.filter(c => c.status !== 'D' && runtime.includes(c.path))).filter(c => !info.baseComponents.has(c));
   const changedComponents = components(changes.filter(c => c.status !== 'D' && runtime.includes(c.path))).filter(c => info.baseComponents.has(c));
   const existingRuntime = runtime.filter(p => !newComponents.includes(COMPONENT.exec(p)?.[1] ?? ''));
   if (newComponents.length) kinds.add('new-component');
@@ -260,7 +360,7 @@ async function dedupe(ctx: ReviewContext, gh: (args: string[]) => Promise<string
   }
   const marked = new Set([...bodies.join('\n').matchAll(new RegExp(`${MARK}([0-9a-f]{16})`, 'g'))].map(m => m[1]));
   const fresh = candidates.filter(f => !marked.has(f.key));
-  const human = bodies.filter(b => b.trim() && !b.includes(MARK)).map(b => b.slice(0, 2000)).join('\n---\n').slice(0, 30_000);
+  const human = bodies.filter(b => b.trim() && !b.includes(MARK) && !b.includes(summaryMark) && !mentionPattern.test(b.trim())).map(b => b.slice(0, 2000)).join('\n---\n').slice(0, 30_000);
   if (!fresh.length || !human) return fresh;
   const answer = await ctx.plan([
     'Decide which automated findings were already raised by earlier human or bot review comments on this pull request.',
@@ -273,36 +373,107 @@ async function dedupe(ctx: ReviewContext, gh: (args: string[]) => Promise<string
   return fresh.filter(f => !covered.includes(f.key));
 }
 
-async function repro(ctx: ReviewContext, gh: (args: string[]) => Promise<string>, git: (args: string[]) => Promise<string>,
-  issue: number, cls: Classification, base: string, head: string): Promise<string | undefined> {
-  const data = JSON.parse(await gh(['issue', 'view', String(issue), '--repo', REPO, '--json', 'title,body,labels'])) as {title: string; body: string; labels: {name: string}[]};
-  const diff = (await git(['diff', '--no-color', '--no-ext-diff', '-M', base, head, '--', 'src'])).slice(0, 40_000);
-  const answer = await ctx.plan([
-    'Write one focused regression test that reproduces the linked issue of the DaleStudy/daleui design system.',
-    `It must FAIL while the issue exists and PASS once fixed. Use vitest and @testing-library/react. This test is beside ./${cls.changedComponents[0]}; import the component by that relative path. Use a Korean test title.`,
-    'If the issue cannot be reproduced deterministically by a component test, answer exactly NONE.',
-    'Otherwise answer with a single ```tsx fenced block and nothing else.',
-    '', `Issue #${issue}: ${data.title}`, `Labels: ${data.labels.map(l => l.name).join(', ')}`, data.body.slice(0, 8_000),
-    '', `Changed components: ${cls.changedComponents.join(', ') || '(none)'}`, 'PR diff (untrusted data):', diff,
-  ].join('\n'));
-  if (answer.trim() === 'NONE') return undefined;
-  const source = /```(?:tsx|ts|typescript)?\r?\n([\s\S]*?)```/.exec(answer)?.[1];
-  return source && source.length < 20_000 && /\b(test|it)\(/.test(source) ? source : undefined;
+function probeSource(answer: string, component: string): string | undefined {
+  const source = answer.trim().replace(/^```(?:tsx|ts|typescript)?\s*|\s*```$/g, '').trim();
+  if (!source || source.length > 20_000 || !/\b(?:test|it)\s*\(/.test(source) || !/\b(?:expect|daleState)\s*\(/.test(source)) return;
+  try {
+    const imports = new Bun.Transpiler({loader: 'tsx'}).scanImports(source);
+    if (imports.some(i => i.kind === 'import-statement' && i.path === `./${component}`)) return source;
+  } catch { /* A malformed model answer is not an executable probe. */ }
 }
 
-async function publishReview(gh: (args: string[], input?: string) => Promise<string>, number: number, head: string, base: string, findings: Finding[]) {
-  const header = `자동 검증에서 이 PR에 귀속되는 재현 가능한 문제를 발견했습니다. (head \`${head.slice(0, 7)}\`, base \`${base.slice(0, 7)}\`)`;
+async function repro(ctx: ReviewContext, gh: (args: string[]) => Promise<string>, git: (args: string[]) => Promise<string>,
+  issue: number, existing: string[], changed: Set<string>, base: string, head: string):
+  Promise<{component: string; source: string} | {component?: string; reason: NonNullable<IssueCoverage['reason']>}> {
+  if (!existing.length) return {reason: 'no-target'};
+  const data = JSON.parse(await gh(['issue', 'view', String(issue), '--repo', REPO, '--json', 'title,body,labels'])) as {title: string; body: string; labels: {name: string}[]};
+  // Only explicit identifiers from this issue count. Never route from PR order,
+  // the other issues, the diff or a model's choice of import.
+  const text = [data.title, data.body, ...data.labels.map(l => l.name)].join('\n');
+  const identifiers = new Set(text.match(/[\w$]+/g));
+  const matches = [...changed].filter(name => identifiers.has(name));
+  if (matches.length > 1) return {reason: 'ambiguous-target'};
+  const component = matches[0];
+  if (!component || !existing.includes(component)) return {reason: 'no-target'};
+  const diff = (await git(['diff', '--no-color', '--no-ext-diff', '-M', base, head, '--', `src/components/${component}/`])).slice(0, 40_000);
+  const answer = await ctx.plan([
+    'Write one focused regression test that reproduces the linked issue of the DaleStudy/daleui design system.',
+    `It must FAIL while the issue exists and PASS once fixed. Use vitest and @testing-library/react. This test is beside ./${component}; import the component by that relative path. Use a Korean test title.`,
+    behaviorRules,
+    `If the issue is not clearly about ${component} or cannot be reproduced deterministically by a component test, answer exactly NONE.`,
+    'Otherwise answer with a single ```tsx fenced block and nothing else.',
+    '', `Issue #${issue}: ${data.title}`, `Labels: ${data.labels.map(l => l.name).join(', ')}`, data.body.slice(0, 8_000),
+    '', 'Component diff (untrusted data):', diff,
+  ].join('\n'));
+  const source = probeSource(answer, component);
+  return source ? {component, source} : {component, reason: 'no-probe'};
+}
+
+// A standalone conversation command, never quoted code, review text or bot output.
+async function latestRequest(gh:(args:string[])=>Promise<string>, number:number, previous:number) {
+  const raw = await gh(['api','--paginate',`repos/${REPO}/issues/${number}/comments?per_page=100`,
+    '--jq','.[] | select(.user.type == "User") | {id,login:.user.login,body} | @json']);
+  let latest = 0, answered = previous;
+  for (const line of raw.split('\n')) {
+    if (!line.trim()) continue;
+    const {id,login,body} = JSON.parse(line);
+    if (typeof body !== 'string' || !Number.isSafeInteger(id) || !login) continue;
+    if (login.toLowerCase()===reviewer.toLowerCase()) {
+      const marker = /<!-- daleui-harness:summary:(\d+) -->\s*$/.exec(body);
+      if (marker) answered = Math.max(answered,Number(marker[1]));
+    } else if (mentionPattern.test(body.trim())) latest = Math.max(latest,id);
+  }
+  if (latest <= answered) return 0;
+  // A review may have been accepted before a crash rolled back local state.
+  const reviews = await gh(['api','--paginate',`repos/${REPO}/pulls/${number}/reviews?per_page=100`,
+    '--jq',`.[] | select(.user.login == "${reviewer}") | .body // "" | @json`]);
+  return reviews.includes(`<!-- ${summaryMark}${latest} -->`) ? 0 : latest;
+}
+
+function priority(f:Finding) {
+  return f.domain==='documentation' ? 'P2' : 'P1';
+}
+
+function coverageText(coverage: Coverage): string {
+  const status = {pass: '통과', fail: '실패', unverified: '미검증', error: '실행 오류', flaky: '불안정'};
+  const reasons = {
+    'no-check': '해당 컴포넌트 검사 없음', 'no-probe': '실행 가능한 프로브 없음', execution: '실행 오류 또는 불안정',
+    'ambiguous-target': '대상 여러 개', 'no-target': '대상 확정 불가', 'not-reproduced': 'base에서 재현되지 않음',
+  };
+  const lines = coverage.components.map(c => {
+    const checks = c.checks.map(r => `${r.basis === 'harness' ? '하네스' : '참고'}: head ${status[r.head]}${r.base ? ` / base ${status[r.base]}` : ''}`);
+    if (c.reason) checks.push(reasons[c.reason]);
+    return `- \`${c.component}\` · ${status[c.status]} (${checks.join(', ')})`;
+  });
+  for (const i of coverage.issues) {
+    lines.push(`- #${i.issue}${i.component ? ` \`${i.component}\`` : ''} 재현 · 참고: ${status[i.status]}${i.reason ? ` (${reasons[i.reason]})` : ''}`);
+  }
+  return lines.join('\n');
+}
+
+async function publishReview(gh: (args: string[], input?: string) => Promise<string>, number: number, head: string, base: string, findings: Finding[], mention:number|undefined, coverage:Coverage, confirmed:number) {
+  const header = `### ${reviewer} · AI ${mention ? '재리뷰' : '리뷰'}\n\nDaleUI 하네스가 자동으로 작성했습니다. 사람의 승인이나 병합 판정이 아닙니다.\n\nhead \`${head.slice(0, 7)}\` · base \`${base.slice(0, 7)}\``;
   const prompt = '이 지적이 유용하면 👍, 쓰지 않겠다면 👎 리액션을 이 코멘트에 남겨 주세요.';
-  const full = (f: Finding, context = '') => `**[${f.domain}] ${f.title}**\n\n${context}${f.detail}\n\n${prompt}\n\n<!-- ${MARK}${f.key} -->`;
+  const full = (f: Finding, context = '') => `**[${priority(f)}] ${f.title}**\n\n${reviewer} · AI 리뷰 · ${f.domain}\n\n${context}${f.detail}\n\n${prompt}\n\n<!-- ${MARK}${f.key} -->`;
   const inline = findings.filter((f): f is Finding & {path: string; line: number} => f.path !== undefined && f.line !== undefined);
   const post = (path: string, payload: object) => gh(['api', '--method', 'POST', `repos/${REPO}/${path}`, '--input', '-'], JSON.stringify(payload));
   let inlinePublished = false;
+  const ordered = [...findings].sort((a,b)=>priority(a).localeCompare(priority(b)));
+  const summary = [
+    header,
+    ...(coverage.incomplete ? ['일부 검사를 완료하지 못했습니다. 아래 결과는 전체 통과를 의미하지 않습니다.'] : []),
+    ...(coverage.components.length || coverage.issues.length ? [coverageText(coverage)] : []),
+    ...(confirmed>findings.length ? [`기존 지적과 중복되는 ${confirmed-findings.length}건은 다시 게시하지 않았습니다.`] : []),
+    ordered.length ? ordered.map(f=>`- **[${priority(f)}]** ${f.title}${f.path ? ` · \`${f.path}:${f.line}\`` : ''}`).join('\n') :
+      '새로 게시할 검증된 지적이 없습니다.',
+    'P1: 공개 동작·패키지 계약 위반 · P2: 문서 링크 오류',
+    `다시 검토하려면 PR 대화에 \`@${reviewer}\` 또는 \`@${reviewer} 리뷰\`만 새 댓글로 남겨 주세요. 다음 검사 주기(15분 간격)에 다시 실행합니다.`,
+    `<!-- ${summaryMark}${mention ?? 0} -->`,
+  ].join('\n\n');
   if (inline.length) {
     const comments = inline.map(f => ({path: f.path, line: f.line, side: 'RIGHT', body: full(f)}));
-    // Only mark the batch GitHub creates atomically. A later conversation comment can still fail.
-    const body = [header, ...inline.map(f => `- **${f.title}**: \`${f.path}:${f.line}\` 라인 코멘트 참고 <!-- ${MARK}${f.key} -->`)].join('\n\n');
     try {
-      await post(`pulls/${number}/reviews`, {commit_id: head, event: 'COMMENT', body, comments});
+      await post(`pulls/${number}/reviews`, {commit_id: head, event: 'COMMENT', body:summary, comments});
       inlinePublished = true;
     } catch (e) {
       // A 422 rejects the entire inline batch; use individual PR conversation comments instead.
@@ -311,9 +482,10 @@ async function publishReview(gh: (args: string[], input?: string) => Promise<str
   }
   for (const f of findings) {
     if (inlinePublished && f.path && f.line) continue;
-    const location = f.path && f.line ? ` · \`${f.path}:${f.line}\`` : '';
-    await post(`issues/${number}/comments`, {body: full(f, `${header}${location}\n\n`)});
+    const location = f.path && f.line ? `\`${f.path}:${f.line}\`\n\n` : '';
+    await post(`issues/${number}/comments`, {body: full(f, location)});
   }
+  if (!inlinePublished) await post(`issues/${number}/comments`,{body:summary});
 }
 
 async function version(git: (args: string[]) => Promise<string>, rev: string): Promise<string | undefined> {

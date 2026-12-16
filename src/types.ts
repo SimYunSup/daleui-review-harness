@@ -1,3 +1,4 @@
+import type {Observation} from './behavior';
 import type {Regression} from './regressions';
 import type {ButtonDesignRecord} from './button-evidence';
 export type Track = 'explore' | 'review';
@@ -8,7 +9,7 @@ export interface RunOptions {
   files?: string[];
   independent?: true;
 }
-export interface RunResult { status: 'pass' | 'fail' | 'error'; log: string; failureId?: string; }
+export interface RunResult { status: 'pass' | 'fail' | 'error'; log: string; failureId?: string; observations?: Observation[]; }
 export interface StateContext {
   state: Record<string, unknown>;
   report(record: Record<string, unknown>): void;

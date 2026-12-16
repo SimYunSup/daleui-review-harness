@@ -44,6 +44,7 @@ describe('classifyVitest', () => {
     expect(classifyVitest(undefined, 1).status).toBe('error');
     expect(classifyVitest({testResults: []}, 1).status).toBe('error');
     expect(classifyVitest({testResults: [file('passed', [])]}, 0).status).toBe('error');
+    expect(classifyVitest({testResults: [file('passed', [{status: 'skipped'}])]}, 0).status).toBe('error');
     expect(classifyVitest({testResults: [file('passed', [{status: 'passed'}])]}, 1).status).toBe('error');
   });
   test('all passing with exit 0 is a pass', () => {

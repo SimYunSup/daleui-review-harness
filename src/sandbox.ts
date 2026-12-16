@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import type * as Fs from 'node:fs';
 import type * as Path from 'node:path';
 import type {RunOptions, RunResult} from './types';
+import {instrument, observations} from './behavior';
 
 // Every run gets fresh Docker volumes holding a `git archive` snapshot: no .git, no host mounts, no host env.
 // Network is enabled only for `bun install --ignore-scripts`; anything that executes repository code runs with
@@ -9,6 +10,8 @@ import type {RunOptions, RunResult} from './types';
 // networked install.
 
 const IMAGE = 'oven/bun:1.3.14-slim';
+const PLAYWRIGHT = '1.57.0';
+const PLAYWRIGHT_IMAGE = `mcr.microsoft.com/playwright:v${PLAYWRIGHT}-noble`;
 const MIB = 1024 * 1024;
 const MINUTE = 60_000;
 /** Exit code harness scripts use for an assertion-level failure (vs. any other non-zero = setup error). */
@@ -21,7 +24,7 @@ const MAX_FILES = 200;
 const LIMITS = [
   '--cpus', '2', '--memory', '4g', '--memory-swap', '4g', '--pids-limit', '1024',
   '--read-only', '--tmpfs', '/tmp:rw,exec,nosuid,size=2g',
-  '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', 'bun',
+  '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
 ];
 const ENV = {
   HOME: '/home/bun', TMPDIR: '/tmp', CI: 'true', NO_COLOR: '1', FORCE_COLOR: '0', DO_NOT_TRACK: '1',
@@ -82,7 +85,7 @@ exit $code`;
 const LIGHT = 'set -eu; cd /tmp; exec bun -e "$1"';
 
 type Status = RunResult['status'];
-type Verdict = {status: Status; reason: string; failureId?: string};
+type Verdict = Omit<RunResult, 'log'> & {reason: string};
 interface Outcome { code: number; stdout: string; output: string; timedOut: boolean; overflow: boolean; seconds: number }
 interface Deps {
   fs: typeof Fs;
@@ -92,12 +95,39 @@ interface Deps {
 }
 interface Phase {
   network?: boolean;
+  playwright?: true;
   mounts: string[];
   args?: string[];
   stdin?: ReadableStream<Uint8Array> | Blob;
   timeoutMs: number;
   limit?: number;
   quiet?: boolean;
+}
+
+/** Manual evidence only: the app and assertions come from the harness, never the PR. */
+export async function runBrowserProbe(dependencies: Record<string, string>, app: string, probe: string): Promise<RunResult> {
+  const box = new Sandbox();
+  try {
+    const work = await box.volume();
+    const mounts = [`${work}:/home/bun`];
+    const phase = (step: string, script: string, options: Partial<Phase> = {}) =>
+      box.phase(step, `set -eu; cd /home/bun; ${script}`, {mounts, timeoutMs: 2 * MINUTE, ...options});
+    const manifest = JSON.stringify({private: true, type: 'module', dependencies: {...dependencies, playwright: PLAYWRIGHT}});
+    for (const [step, script, options] of [
+      ['manifest', 'cat > package.json', {stdin: new Blob([manifest])}],
+      ['install', 'bun install --ignore-scripts --no-progress', {network: true}],
+      ['bundle', 'cat > app.tsx; NODE_ENV=development bun build app.tsx --outfile app.js --target browser', {stdin: new Blob([app])}],
+      ['chromium', 'node --input-type=module -', {stdin: new Blob([probe]), playwright: true}],
+    ] satisfies [string, string, Partial<Phase>][]) {
+      const outcome = await phase(step, script, options);
+      if (!ok(outcome)) return box.result(error(describe(step, outcome)));
+    }
+    return box.result({status: 'pass', reason: 'Chromium observations collected'});
+  } catch (e) {
+    return box.result(error(e instanceof Error ? e.message : String(e)));
+  } finally {
+    await box.dispose();
+  }
 }
 
 export async function run(repo: string, sha: string, options: RunOptions): Promise<RunResult> {
@@ -114,9 +144,9 @@ export async function run(repo: string, sha: string, options: RunOptions): Promi
   }
 }
 
-async function check(box: Sandbox, repo: string, sha: string, options: RunOptions): Promise<Verdict> {
+async function snapshot(box: Sandbox, repo: string, sha: string): Promise<string> {
   const known = await exec(['git', '-C', repo, 'cat-file', '-e', `${sha}^{commit}`], {timeoutMs: MINUTE, limit: MIB});
-  if (known.code !== 0) return error(`commit ${sha} is not available in ${repo}`);
+  if (known.code !== 0) throw Error(`commit ${sha} is not available in ${repo}`);
   const work = await box.volume();
   const repoMount = [`${work}:/home/bun`];
   const git = Bun.spawn(['git', '-C', repo, 'archive', '--format=tar', sha], {stdout: 'pipe', stderr: 'pipe', windowsHide: true});
@@ -124,9 +154,176 @@ async function check(box: Sandbox, repo: string, sha: string, options: RunOption
   const extract = await box.phase('snapshot', EXTRACT, {mounts: repoMount, stdin: git.stdout, timeoutMs: 5 * MINUTE});
   if (!ok(extract)) git.kill();
   const archived = await git.exited;
-  if (archived !== 0) return error(`git archive exited ${archived}: ${(await gitErr).trim()}`);
-  if (!ok(extract)) return error(describe('snapshot extraction', extract));
+  if (archived !== 0) throw Error(`git archive exited ${archived}: ${(await gitErr).trim()}`);
+  if (!ok(extract)) throw Error(describe('snapshot extraction', extract));
+  return work;
+}
 
+/** A portable Storybook entry point for both exploration and exported replays. */
+export async function storyApp(component: string): Promise<string> {
+  if (!/^[A-Z][A-Za-z0-9]*$/.test(component)) throw Error('invalid component name');
+  const template = await Bun.file(new URL('../probes/browser/app.tsx', import.meta.url)).text();
+  return template.replace('harness:COMPONENT.stories.tsx', `harness:${component}.stories.tsx`);
+}
+
+// Resolve stories by filename inside the archive and process DaleUI's SVG
+// component imports with the same locked SVGR transform used by Vite.
+const BUNDLE_APP = String.raw`
+import {resolve} from 'node:path';
+await Bun.build({
+  entrypoints: ['./harness-app.tsx'], target: 'browser', format: 'iife',
+  outdir: '/home/bun/out', naming: {entry: 'app.js'},
+  plugins: [{name: 'daleui', setup(build) {
+    build.onResolve({filter: /^harness:/}, ({path}) => {
+      const filename = path.slice('harness:'.length);
+      const paths = [...new Bun.Glob('src/**/' + filename).scanSync()];
+      if (paths.length !== 1) throw Error('Expected one ' + filename + ' in src, found ' + paths.length);
+      return {path: resolve(paths[0])};
+    });
+    build.onResolve({filter: /\.svg\?react$/}, ({path, resolveDir}) => ({
+      path: resolve(resolveDir, path.slice(0, -6)), namespace: 'svgr',
+    }));
+    build.onLoad({filter: /\.svg$/, namespace: 'svgr'}, async ({path}) => {
+      // Only snapshots that import SVG components need to have the SVGR plugin installed.
+      const {transform} = await import('@svgr/core');
+      const contents = await transform(await Bun.file(path).text(), {plugins: ['@svgr/plugin-jsx']}, {filePath: path});
+      return {contents, loader: 'jsx'};
+    });
+  }}],
+});`;
+
+// Manual, reference-only browser evidence. Use the snapshot's locked dependencies
+// and real Panda styles, not the independently versioned upstream comparison app.
+async function withSnapshotApp<T>(repo: string, sha: string, app: string,
+  work: (box: Sandbox, mounts: string[]) => Promise<T>): Promise<T> {
+  if (!FULL_SHA.test(sha)) throw Error('sha must be a full lowercase commit id');
+  const box = new Sandbox();
+  try {
+    const mounts = [`${await snapshot(box, repo, sha)}:/home/bun`];
+    const install = await box.phase('install', INSTALL, {mounts, network: true, timeoutMs: 15 * MINUTE});
+    if (!ok(install)) throw Error(describe('locked dependency install', install));
+    const bundle = await box.phase('bundle', `set -eu
+cd /home/bun/repo
+STEP_FAILED() { echo "harness: $1" >&2; exit ${SETUP}; }
+${CODEGEN}
+node_modules/.bin/panda cssgen --outfile /home/bun/out/app.css
+set -C
+cat > harness-app.tsx
+NODE_ENV=development bun -e "$1"`, {
+      mounts, args: [BUNDLE_APP], stdin: new Blob([app]), timeoutMs: 2 * MINUTE,
+    });
+    if (!ok(bundle)) throw Error(describe('browser bundle', bundle));
+    return await work(box, mounts.map(m => `${m}:ro`));
+  } catch (e) {
+    throw Error(box.result(error(e instanceof Error ? e.message : String(e))).log);
+  } finally {
+    await box.dispose();
+  }
+}
+
+const BROWSER_CWD = 'set -eu; export HOME=/tmp; cd /home/bun/repo';
+
+export async function runSnapshotProbe(repo: string, sha: string, app: string, probe: string): Promise<string> {
+  return withSnapshotApp(repo, sha, app, async (box, mounts) => {
+    const browser = await box.phase('playwright', `${BROWSER_CWD}; exec node --input-type=module -`, {
+      mounts, playwright: true, stdin: new Blob([probe]), timeoutMs: 2 * MINUTE, quiet: true,
+    });
+    if (!ok(browser)) throw Error(describe('Playwright', browser));
+    return browser.stdout;
+  });
+}
+
+type BrowserWork<T> = (exchange: (command: unknown) => Promise<unknown>, index: number) => Promise<T>;
+
+/** One build, one independent networkless Playwright container per serial command stream. */
+export async function withBrowserSessions<T>(repo: string, sha: string, component: string, worker: string,
+  count: number, work: BrowserWork<T>): Promise<T[]> {
+  if (!Number.isInteger(count) || count < 1 || count > 3) throw Error('expected 1–3 browser sessions');
+  const bytes = Buffer.byteLength(worker);
+  if (!bytes || bytes > 120 * 1024 || worker.includes('\0')) throw Error('invalid browser worker source');
+  return withSnapshotApp(repo, sha, await storyApp(component), async (box, mounts) => {
+    // Send exact-length source before JSONL: no host shell, Windows argv length
+    // limit, or writable worker file in the snapshot. Node resolves imports from cwd.
+    const script = `${BROWSER_CWD}; worker=$(head -c "$1"); exec node --input-type=module -e "$worker"`;
+    const lanes = Array.from({length: count}, (_, index) => {
+      const {argv} = box.command(`browser-${index}`, script, {mounts, playwright: true, args: [String(bytes)]}, true);
+      return browserSession(argv, worker, index, work);
+    });
+    const results = await Promise.allSettled(lanes);
+    return results.map(result => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    });
+  });
+}
+
+async function browserSession<T>(argv: string[], worker: string, index: number, work: BrowserWork<T>): Promise<T> {
+  const proc = Bun.spawn(argv, {stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', windowsHide: true});
+  const reader = proc.stdout.getReader();
+  const deadline = Promise.withResolvers<never>();
+  const timer = setTimeout(() => deadline.reject(Error('browser session timed out')), 15 * MINUTE);
+  let busy = false;
+  const stderr = async () => {
+    const log: Uint8Array[] = [];
+    let bytes = 0;
+    for await (const chunk of proc.stderr) {
+      bytes += chunk.byteLength;
+      if (bytes > 64 * 1024) throw Error('browser worker exceeded stderr limit');
+      log.push(chunk);
+    }
+    return tail(clean(Buffer.concat(log).toString()), 4_000);
+  };
+  const errors = stderr();
+  errors.catch(deadline.reject);
+  const exchange = async (command: unknown): Promise<unknown> => {
+    if (busy) throw Error('browser exchanges must be serial');
+    const json = JSON.stringify(command);
+    if (!json || Buffer.byteLength(json) > SOURCE_BYTES) throw Error('invalid or oversized browser command');
+    busy = true;
+    const timeout = setTimeout(() => deadline.reject(Error('browser exchange timed out')), MINUTE);
+    try {
+      await proc.stdin.write(json + '\n');
+      await proc.stdin.flush();
+      const decoder = new TextDecoder('utf-8', {fatal: true});
+      let bytes = 0, line = '';
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) throw Error(`browser worker closed stdout: ${await errors}`);
+        bytes += value.byteLength;
+        if (bytes > 8 * MIB) throw Error('browser response exceeded 8 MiB');
+        const end = value.indexOf(10);
+        line += decoder.decode(value, {stream: end < 0});
+        if (end < 0) continue;
+        if (end !== value.length - 1) throw Error('expected one browser response per command');
+        try { return JSON.parse(line); }
+        catch { throw Error('invalid browser response JSON'); }
+      }
+    } finally {
+      clearTimeout(timeout);
+      busy = false;
+    }
+  };
+  const start = async () => {
+    await proc.stdin.write(worker);
+    return work(exchange, index);
+  };
+  try {
+    return await Promise.race([start(), deadline.promise]);
+  } finally {
+    clearTimeout(timer);
+    const kill = setTimeout(() => proc.kill(), 2_000);
+    try {
+      await proc.stdin.end();
+      await proc.exited;
+    } finally {
+      clearTimeout(kill);
+    }
+  }
+}
+
+async function check(box: Sandbox, repo: string, sha: string, options: RunOptions): Promise<Verdict> {
+  const work = await snapshot(box, repo, sha);
+  const repoMount = [`${work}:/home/bun`];
   const mode = options.mode ?? 'tests';
   if (mode === 'light') {
     const light = await box.phase('markdown-links', LIGHT, {
@@ -141,7 +338,8 @@ async function check(box: Sandbox, repo: string, sha: string, options: RunOption
 
   if (mode === 'tests') {
     const gen = options.source !== undefined ? `src/components/${options.component}/${options.component}.harness.test.tsx` : '';
-    const source = options.source === undefined ? undefined : new Blob([options.source]);
+    const marker = options.source && /\bdale(?:State|Input)\s*\(/.test(options.source) ? `daleui:${randomUUID()}:` : '';
+    const source = options.source === undefined ? undefined : new Blob([marker ? instrument(options.source, marker) : options.source]);
     const tests = await box.phase('vitest', TESTS, {
       mounts: repoMount, args: [gen, options.independent ? 'yes' : 'no', ...(options.files ?? [])], stdin: source, timeoutMs: 15 * MINUTE, limit: 8 * MIB,
     });
@@ -151,7 +349,9 @@ async function check(box: Sandbox, repo: string, sha: string, options: RunOption
     });
     let parsed: unknown;
     try { parsed = JSON.parse(report.stdout); } catch { parsed = undefined; }
-    return classifyVitest(parsed, tests.code);
+    const verdict = classifyVitest(parsed, tests.code);
+    if (marker) verdict.observations = observations(tests.stdout, marker);
+    return verdict;
   }
 
   const build = await box.phase('build-pack', BUILD, {mounts: repoMount, timeoutMs: 15 * MINUTE, limit: 8 * MIB});
@@ -169,8 +369,10 @@ async function check(box: Sandbox, repo: string, sha: string, options: RunOption
   return byExit(verify, 'packed exports, CSS and types');
 }
 
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
 function validate(sha: string, options: RunOptions): string | undefined {
-  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) return 'sha must be a full lowercase commit id';
+  if (!FULL_SHA.test(sha)) return 'sha must be a full lowercase commit id';
   const mode = options.mode ?? 'tests';
   if (!['tests', 'release', 'light'].includes(mode)) return `unknown mode ${String(mode)}`;
   const {source, component, files, independent} = options;
@@ -206,15 +408,21 @@ class Sandbox {
     return name;
   }
 
-  async phase(step: string, script: string, p: Phase): Promise<Outcome> {
+  command(step: string, script: string, p: Pick<Phase, 'mounts' | 'network' | 'playwright' | 'args'>, interactive: boolean) {
     const name = `${this.id}-${step}`;
     this.containers.push(name);
     const argv = [
       'docker', 'run', '--rm', '--name', name, '--label', 'daleui-harness=1', '--network', p.network ? 'bridge' : 'none',
-      ...LIMITS, ...p.mounts.flatMap(m => ['-v', m]), '-w', '/tmp',
-      ...Object.entries(ENV).flatMap(([k, v]) => ['-e', `${k}=${v}`]), ...(p.stdin ? ['-i'] : []),
-      IMAGE, 'sh', '-c', script, 'sh', ...(p.args ?? []),
+      ...LIMITS, ...(p.playwright ? ['--user', '1000:1000', '--init', '--shm-size', '512m'] : ['--user', 'bun']),
+      ...p.mounts.flatMap(m => ['-v', m]), '-w', '/tmp',
+      ...Object.entries(ENV).flatMap(([k, v]) => ['-e', `${k}=${v}`]), ...(interactive ? ['-i'] : []),
+      p.playwright ? PLAYWRIGHT_IMAGE : IMAGE, 'sh', '-c', script, 'sh', ...(p.args ?? []),
     ];
+    return {name, argv};
+  }
+
+  async phase(step: string, script: string, p: Phase): Promise<Outcome> {
+    const {name, argv} = this.command(step, script, p, !!p.stdin);
     const outcome = await exec(argv, {
       stdin: p.stdin, timeoutMs: p.timeoutMs, limit: p.limit ?? 4 * MIB,
       onAbort: () => exec(['docker', 'rm', '-f', name], {timeoutMs: MINUTE, limit: MIB}),
@@ -225,10 +433,10 @@ class Sandbox {
     return outcome;
   }
 
-  result({status, reason, failureId}: Verdict): RunResult {
+  result({status, reason, failureId, observations}: Verdict): RunResult {
     const head = `${status}: ${reason}`;
     const rest = this.sections.join('\n\n');
-    return {status, log: rest ? `${head}\n\n${tail(rest, LOG_CHARS)}` : head, ...(failureId && {failureId})};
+    return {status, log: rest ? `${head}\n\n${tail(rest, LOG_CHARS)}` : head, ...(failureId && {failureId}), ...(observations && {observations})};
   }
 
   async dispose(): Promise<void> {
@@ -325,6 +533,7 @@ export function classifyVitest(report: unknown, exitCode: number): Verdict {
   if (!tests.length) return error('vitest ran no tests');
   if (exitCode !== 0) return error(`vitest exited ${exitCode} although no test failed (unhandled error or threshold)`);
   const passed = tests.filter(t => t.a.status === 'passed').length;
+  if (!passed) return error('vitest skipped all tests');
   return {status: 'pass', reason: `${passed} passed, ${tests.length - passed} skipped in ${results.length} file(s)`};
 }
 

@@ -30,7 +30,7 @@ function put(dir: string, files: Record<string, string>) {
 }
 
 /** origin with main + refs/pull/7/head (modifies Button, adds Chip), cloned as the review checkout. */
-function fixture(prFiles?: Record<string,string>, withVitest = false) {
+function fixture(prFiles?: Record<string,string>, withVitest = false, baseFiles?: Record<string,string>) {
   const root = mkdtempSync(join(tmpdir(), 'daleui-review-'));
   roots.push(root);
   const origin = join(root, 'origin');
@@ -41,6 +41,7 @@ function fixture(prFiles?: Record<string,string>, withVitest = false) {
     'README.md': '[intro](#intro)\n\n## Intro\n',
     'src/components/Button/Button.tsx': 'export function Button() {\n  return null;\n}\n',
     'src/components/Button/Button.test.tsx': 'test("버튼", () => {});\n',
+    ...baseFiles,
   });
   if (withVitest) {
     put(origin, {'package.json': JSON.stringify({name:'daleui', version:'1.0.0', devDependencies:{
@@ -72,12 +73,13 @@ function harness(opts: {repo: string; head: string; publish: boolean; decide: (c
   const exec: Exec = async (exe, args, input) => {
     if (exe === 'git') return git(args[1] ?? '.', ...args.slice(2));
     ghCalls.push(args.join(' '));
+    if (args[0]==='api' && args[1]==='user') return 'whatever-thinking-ai';
     if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify([{
       number: 7, title: 'Button 눌림 상태와 Chip 추가', body: '', url: 'https://example.test/pull/7', headRefOid: opts.head, baseRefName: 'main', isDraft: false,
       closingIssuesReferences: (opts.issues ?? []).map(number => ({number, repository: {name: 'daleui', owner: {login: 'DaleStudy'}}})),
     }]);
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({headRefOid: opts.liveHead ?? opts.head, state: 'OPEN', isDraft: false});
-    if (args[0] === 'issue') return JSON.stringify({title: '버튼 눌림 상태 누락', body: 'aria-pressed가 없다', labels: [{name: 'bug'}]});
+    if (args[0] === 'issue') return JSON.stringify({title: 'Button 눌림 상태 누락', body: 'aria-pressed가 없다', labels: [{name: 'bug'}]});
     if (args.includes('POST') && args.includes('repos/DaleStudy/daleui/pulls/7/reviews')) {
       if (opts.rejectInline) throw Error('gh: diff line invalid (HTTP 422)');
       posts.push(JSON.parse(input ?? '') as Review);
@@ -98,7 +100,7 @@ function harness(opts: {repo: string; head: string; publish: boolean; decide: (c
   const ctx = (state: Record<string, unknown>): ReviewContext => ({
     repo: opts.repo, state, publish: opts.publish, ...(opts.regressions ? {regressions: opts.regressions} : {}),
     report: record => { reports.push(record); },
-    plan: async prompt => prompt.includes('regression test') ? '```tsx\ntest("재현", () => {});\n```' : '[]',
+    plan: async prompt => prompt.includes('regression test') ? '```tsx\nimport {Button} from "./Button";\ntest("재현", () => { expect(render(<Button/>).getByRole("button")).toHaveAttribute("aria-pressed"); });\n```' : '[]',
     run: async (rev, options) => {
       const call = {rev, ...options};
       const id = JSON.stringify(call);
@@ -120,12 +122,17 @@ test('재현 가능한 회귀는 COMMENT 리뷰 하나와 변경 라인 코멘�
     call.independent && call.rev === head ? 'fail' : 'pass';
   const h = harness({repo, head, publish: true, issues: [12], decide, regressions:approved});
   const state: Record<string, unknown> = {};
-  expect(await review(h.ctx(state), h.exec)).toEqual({open: 1, reviewed: 1, skipped: 0, findings: 1, published: 1});
+  expect(await review(h.ctx(state), h.exec)).toMatchObject({open: 1, reviewed: 1, skipped: 0, findings: 1, published: 1,
+    coverage: [{pr:7, incomplete:true, issues:[{issue:12, component:'Button', status:'unverified', reason:'not-reproduced'}]}]});
 
   expect(h.posts).toHaveLength(1);
   const [posted] = h.posts;
   expect(posted?.event).toBe('COMMENT');
   expect(posted?.commit_id).toBe(head);
+  expect(posted?.body).toContain('whatever-thinking-ai · AI 리뷰');
+  expect(posted?.body).toContain('@whatever-thinking-ai 리뷰');
+  expect(posted?.comments[0]?.body).toContain('[P1]');
+  expect(posted?.comments[0]?.body).toContain('AI 리뷰');
   expect(posted?.comments.map(c => [c.path, c.line, c.side])).toEqual([['src/components/Button/Button.tsx', 4, 'RIGHT']]);
   expect(posted?.comments[0]?.body).toContain('👍');
   expect(posted?.comments[0]?.body).toContain('👎');
@@ -135,7 +142,8 @@ test('재현 가능한 회귀는 COMMENT 리뷰 하나와 변경 라인 코멘�
   expect(h.calls.filter(c => c.component === 'Chip').map(c => c.rev)).toEqual([head]);
   expect(h.calls.filter(c => c.component === 'Button' && c.source === undefined).map(c => c.rev)).toEqual([head]);
   expect(h.calls.filter(c => c.independent).map(c => c.rev)).toEqual([head, head, base, base]);
-  expect(h.calls.filter(c => c.source !== undefined && !c.independent).map(c => c.rev)).toEqual([head]);
+  expect(h.calls.filter(c => c.source !== undefined && !c.independent).map(c => c.rev)).toEqual([head, base]);
+  expect(posted?.body).toContain('base에서 재현되지 않음');
 
   const runs = h.calls.length;
   expect(await review(h.ctx(state), h.exec)).toMatchObject({reviewed: 0, skipped: 1, published: 0});
@@ -144,6 +152,91 @@ test('재현 가능한 회귀는 COMMENT 리뷰 하나와 변경 라인 코멘�
   const again = harness({repo, head, publish: true, issues: [12], prior: {inline: [posted!.comments[0]!.body]}, decide, regressions:approved});
   expect(await review(again.ctx({}), again.exec)).toMatchObject({findings: 0, published: 0});
   expect(again.posts).toHaveLength(0);
+});
+
+test('다른 컴포넌트·전체 테스트가 통과해도 누락된 컴포넌트와 생성 불가 프로브는 미검증으로 남기며 반복하지 않는다', async () => {
+  const {repo, head} = fixture({
+    'src/components/Chip/Chip.tsx': 'export const Chip = () => 1;',
+    'src/components/Chip/Chip.test.tsx': 'test("표시", () => {});',
+    'src/components/Hint/internal/value.ts': 'export const value = 2;',
+    'src/components/Badge/Badge.tsx': 'export const Badge = () => 1;',
+    'src/index.ts': 'export const version = 2;',
+  }, false, {
+    'src/components/Chip/Chip.tsx': 'export const Chip = () => 0;',
+    'src/components/Hint/internal/value.ts': 'export const value = 1;',
+  });
+  const h = harness({repo, head, publish:true, decide:() => 'pass'});
+  const state = {};
+  const ctx = {...h.ctx(state), plan: async () => 'NONE'};
+  const summary = await review(ctx, h.exec);
+  expect(summary.coverage).toMatchObject([{pr:7, incomplete:true, components:[
+    {component:'Badge', status:'unverified', reason:'no-probe', checks:[]},
+    {component:'Chip', status:'pass', checks:[{basis:'reference', head:'pass'}]},
+    {component:'Hint', status:'unverified', reason:'no-check', checks:[]},
+  ]}]);
+  expect(h.reports.at(-1)).toMatchObject({outcome:'unverified', checks:[{id:'existing:all'}, {component:'Chip'}]});
+  expect(h.conversation).toEqual([]);
+  expect(h.posts).toEqual([]);
+  expect(await review(ctx, h.exec)).toMatchObject({reviewed:0, skipped:1});
+  const mention: Exec = async (exe, args, input) => args[2]?.endsWith('issues/7/comments?per_page=100')
+    ? JSON.stringify({id:42, login:'author', body:'@whatever-thinking-ai'}) : h.exec(exe, args, input);
+  expect(await review(ctx, mention)).toMatchObject({reviewed:1, published:1, findings:0});
+  expect(h.conversation[0]).toContain('`Hint` · 미검증');
+  expect(h.conversation[0]).toContain('`Chip` · 통과 (참고: head 통과)');
+  expect(h.conversation[0]).toContain('`Badge` · 미검증');
+  expect(await review(ctx, mention)).toMatchObject({reviewed:0});
+});
+
+test('연결 이슈마다 식별자가 일치하는 변경만 재현하고 모호하거나 다른 대상을 import한 경우는 미검증이다', async () => {
+  const {repo, head, base} = fixture({
+    'src/components/Chip/Chip.tsx': 'export const Chip = () => 1;',
+    'src/components/ChipGroup/ChipGroup.tsx': 'export const ChipGroup = () => 1;',
+  }, false, {
+    'src/components/Chip/Chip.tsx': 'export const Chip = () => 0;',
+    'src/components/ChipGroup/ChipGroup.tsx': 'export const ChipGroup = () => 0;',
+  });
+  const observed = [{stage:'initial' as const, label:'선택', actual:false, expected:false}, {stage:'input' as const, label:'클릭'}];
+  const h = harness({repo, head, publish:true, issues:[21,22,23,24,25], decide: call =>
+    call.rev === base ? {status:'fail', log:'expected selected', observations:observed} : {status:'pass', log:'ok'}});
+  const ctx = h.ctx({});
+  const titles = ['ChipGroup에서 선택 누락', '선택 불가', 'Chip + ChipGroup', 'ChipGroupItem', 'ChipGroup을 잘못 가져옴'];
+  const exec: Exec = async (exe, args, input) => args[0] === 'issue' ? JSON.stringify({
+    title:titles[Number(args[2])-21], body:'', labels:args[2] === '22' ? [{name:'component:Chip'}] : [],
+  }) : h.exec(exe, args, input);
+  const prompts: string[] = [];
+  ctx.plan = async prompt => {
+    prompts.push(prompt);
+    const name = prompt.includes('Issue #21') ? 'ChipGroup' : 'Chip';
+    return `import {${name}} from \"./${name}\";\ntest('선택', () => expect(render(<${name}/>).getByRole('option')).toHaveAttribute('aria-selected'));`;
+  };
+  const summary = await review(ctx, exec);
+  expect(summary).toMatchObject({findings:0, published:0, coverage:[{incomplete:true, issues:[
+    {issue:21, component:'ChipGroup', status:'pass'},
+    {issue:22, component:'Chip', status:'pass'},
+    {issue:23, status:'unverified', reason:'ambiguous-target'},
+    {issue:24, status:'unverified', reason:'no-target'},
+    {issue:25, component:'ChipGroup', status:'unverified', reason:'no-probe'},
+  ]}]});
+  expect(prompts).toHaveLength(3);
+  expect(prompts[0]).toContain('beside ./ChipGroup;');
+  expect(prompts[0]).not.toContain('src/components/Chip/Chip.tsx');
+  expect(h.calls.map(c => [c.component,c.rev])).toEqual([
+    ['ChipGroup',head], ['ChipGroup',base], ['ChipGroup',base], ['Chip',head], ['Chip',base], ['Chip',base],
+  ]);
+  expect(h.reports.at(-1)).toMatchObject({outcome:'unverified', checks:[
+    {id:'repro:21', basis:'reference', observations:[[]], baseObservations:[observed, observed]},
+    {id:'repro:22', basis:'reference'},
+  ]});
+});
+
+test('실행이 계속 깨져도 같은 head는 한 번만 자동 재시도한다', async () => {
+  const {repo, head} = fixture({'src/components/Chip/Chip.tsx':'export const Chip = () => 1;', 'src/components/Chip/Chip.test.tsx':'test("칩", () => {});'});
+  const h = harness({repo, head, publish:true, decide:() => 'error'});
+  const ctx = h.ctx({});
+  expect(await review(ctx, h.exec)).toMatchObject({reviewed:1, coverage:[{incomplete:true, components:[{component:'Chip', status:'unverified', reason:'execution'}]}]});
+  expect(await review(ctx, h.exec)).toMatchObject({reviewed:1});
+  expect(await review(ctx, h.exec)).toMatchObject({reviewed:0});
+  expect(h.posts).toEqual([]);
 });
 
 test('라인이 없는 지적만 개별 PR 대화 코멘트로 게시한다', async () => {
@@ -157,6 +250,8 @@ test('라인이 없는 지적만 개별 PR 대화 코멘트로 게시한다', as
   expect(h.posts[0]?.comments.map(c => c.path)).toEqual(['src/components/Button/Button.tsx']);
   expect(h.conversation).toHaveLength(1);
   expect(h.conversation[0]).toContain('변경 문서의 로컬 링크 검사');
+  expect(h.conversation[0]).toContain('[P2]');
+  expect(h.posts[0]?.body).toContain('[P2]');
   expect(h.conversation[0]).toContain('👎');
   const marker = h.conversation[0]!.slice(h.conversation[0]!.lastIndexOf('<!--'));
   expect(h.posts[0]?.body).not.toContain(marker);
@@ -178,7 +273,8 @@ test('422 뒤 일부 지적만 게시되면 재실행은 아직 없는 코멘트
   expect(h.conversation[0]).toContain('Chip 회귀 케이스');
   const retry = harness({...opts, prior:{conversation:h.conversation}});
   expect(await review(retry.ctx(state), retry.exec)).toMatchObject({findings:1, published:1});
-  expect(retry.conversation).toHaveLength(1);
+  expect(retry.conversation).toHaveLength(2);
+  expect(retry.conversation[1]).toContain('@whatever-thinking-ai 리뷰');
   expect(retry.conversation[0]).toContain('Button 회귀 케이스');
   expect(retry.conversation[0]).toContain('👍');
 });
@@ -220,6 +316,33 @@ test('publish가 없거나 head가 바뀌면 쓰기 요청을 보내지 않고, 
   expect(moved.posts).toHaveLength(0);
   expect(moved.reports.at(-1)?.outcome).toBe('unstable');
   expect(await review(moved.ctx(state), moved.exec)).toMatchObject({reviewed: 1});
+});
+
+test('다른 계정은 게시하지 않고 새 대화 멘션만 같은 head를 한 번 다시 검토한다',async()=>{
+  const {repo,head}=fixture();
+  const h=harness({repo,head,publish:true,decide:()=> 'pass'});
+  const state={};
+  await expect(review(h.ctx(state),(exe,args,input)=>args[1]==='user'?Promise.resolve('SimYunSup'):h.exec(exe,args,input))).rejects.toThrow('whatever-thinking-ai');
+  expect(h.calls).toHaveLength(0);
+  const messages=[
+    {id:1,login:'whatever-thinking-ai',body:'@whatever-thinking-ai'},
+    {id:2,login:'author',body:'> @whatever-thinking-ai 리뷰'},
+    {id:3,login:'author',body:'@whatever-thinking-ai-other'},
+    {id:4,login:'author',body:'@SimYunSup 리뷰'},
+  ];
+  const exec:Exec=async(exe,args,input)=>args[2]?.endsWith('issues/7/comments?per_page=100')
+    ? messages.map(m=>JSON.stringify(m)).join('\n') : h.exec(exe,args,input);
+  await review(h.ctx(state),exec);
+  expect(h.conversation).toEqual([]);
+  messages.push({id:5,login:'SimYunSup',body:'@Whatever-Thinking-AI 리뷰'});
+  expect(await review(h.ctx(state),exec)).toMatchObject({reviewed:1,published:1,findings:0});
+  expect(h.conversation[0]).toContain('AI 재리뷰');
+  expect(h.conversation[0]).toContain('새로 게시할 검증된 지적이 없습니다');
+  expect(await review(h.ctx(state),exec)).toMatchObject({reviewed:0,published:0});
+  messages.push({id:6,login:'whatever-thinking-ai',body:h.conversation[0]});
+  expect(await review(h.ctx({}),exec)).toMatchObject({published:0});
+  messages.push({id:7,login:'author',body:'@whatever-thinking-ai'});
+  expect(await review(h.ctx(state),exec)).toMatchObject({reviewed:1,published:1});
 });
 
 test('변경 파일로 PR 유형을 여러 개 분류한다', () => {

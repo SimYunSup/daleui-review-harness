@@ -175,6 +175,28 @@ test("재현되는 실패를 결함으로 분류하고 이후 같은 실패는 �
   expect(h.reports.at(-1)).toMatchObject({ kind: "explore-sweep", sweep: 2, sha });
 });
 
+test("탐색은 시나리오 문구가 아니라 실행별 관찰값만 남기고 실패 이후의 복귀를 추정하지 않는다", async () => {
+  offline();
+  const initial = {stage:"initial" as const, label:"선택", actual:false, expected:false};
+  const input = {stage:"input" as const, label:"클릭"};
+  const result = {stage:"result" as const, label:"선택", actual:false, expected:true};
+  const h = harness({
+    plan: prompt => {
+      if (prompt.includes("fails reproducibly")) return JSON.stringify({ verdict:"component-defect", reason:"선택 실패", scenario:"클릭 후 다시 클릭하여 복귀" });
+      const component = componentOf(prompt);
+      return cases({ behavior:"클릭 후 복귀", source:testFile(component, "클릭 후 복귀", "expect(screen.getByRole('checkbox')).toBeChecked();") });
+    },
+    run: (call, attempt) => call.component === "Button" ? passLog :
+      {...failLog("클릭 후 복귀"), observations:attempt === 1 ? [initial, input, result] : [initial, input]},
+  });
+  await explore(h.ctx);
+  const generated = h.cases().filter(r => r.origin === "generated");
+  expect(generated[0]).toMatchObject({ classification:"passed", observations:[[]] });
+  expect(generated[1]).toMatchObject({ classification:"reproducible-failure", scenarioBasis:"test-plan",
+    observations:[[initial, input, result], [initial, input]] });
+  expect(h.prompts.find(p => p.includes("fails reproducibly"))).toContain(JSON.stringify(result));
+});
+
 test("유효하지 않은 테스트, 환경 오류, 불안정한 실패를 결함과 분리한다", async () => {
   offline();
   const h = harness({

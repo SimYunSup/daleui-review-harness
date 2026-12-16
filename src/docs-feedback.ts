@@ -2,13 +2,16 @@ import {Database} from 'bun:sqlite';
 import {existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {referencesFor} from './docs-references';
+import type {Reference} from './references/sources';
 
 const usage = 'Usage: docs-feedback refs <topic> | list [unrated|up|down] | rejected | vote <id> <up|down> [reason]';
 type Rating = 'unrated'|'up'|'down';
+// Older evidence rows predate the component and source-kind fields.
+type StoredReference = Pick<Reference,'title'|'url'|'note'> & Partial<Reference>;
 interface Entry {
   id:string; repo:string; pr:number; head:string; file:string;
   original:string; rewrite:string; reason:string; rating:Rating; voteReason:string|null;
-  references?:ReturnType<typeof referencesFor>;
+  references?:StoredReference[];
 }
 
 export function docsFeedback(stateDir:string, args:string[]):Entry[] {
