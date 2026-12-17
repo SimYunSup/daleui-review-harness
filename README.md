@@ -113,6 +113,8 @@ bun run probe:upstream switch-controlled 5.39.3 5.40.3
 
 ![한국어 본문 선별, 원문 대조, 교정안 저장과 평가](docs/docs-review.svg)
 
+`comment` 모드에서는 `daleui.com`의 열린 문서 PR에서 교정안의 원문이 확인된 추가 줄에 댓글을 달고, 여러 줄에 걸친 제안은 해당 줄 범위에 답니다. 줄을 한 곳으로 특정할 수 없는 제안은 게시하지 않습니다. 아직 줄 댓글을 남기지 않은 기존 PR도 검사합니다. 초안은 제외하고, 추가된 한국어 본문이 있는 커밋만 자동 게시합니다. 교정할 곳이 없으면 그 결과를 표시하며 승인이나 변경 요청은 하지 않습니다. 저장소 소유자·멤버·협업자가 PR 대화에 `@whatever-thinking-ai`, `@whatever-thinking-ai 리뷰`, `@whatever-thinking-ai review` 중 하나만 새 댓글로 남기면 같은 커밋도 다시 검토합니다.
+
 ### 04. 스킬 회귀 평가
 
 최신 DaleUI 커밋을 고정한 뒤 한국어 사례 12개를 자료 없음, `llms.txt`, `SKILL.md` 조건에서 비교합니다. 컴포넌트와 prop을 규칙으로 채점하고 사례별 원응답과 판정을 저장합니다. 기본으로 하루 한 번 실행하며 PR에 게시하지 않습니다. [실행 방법과 결과 확인](#daleui-스킬-회귀-평가)
@@ -127,8 +129,8 @@ bun run probe:upstream switch-controlled 5.39.3 5.40.3
 
 - **Bun 1.3.14 이상**, **Git**, **GitHub CLI (`gh`)**, **Docker**와 모델 실행기(기본 `omp` 또는 아래 외부 CLI)를 설치하고 PATH에 추가합니다.
 - Docker 데몬을 시작하고 `docker info`가 성공하는지 확인합니다. Docker는 테스트에 쓰는 Bun 이미지를 내려받고, 샌드박스의 설치 단계에서 패키지 레지스트리에 접근할 수 있어야 합니다.
-- 코드 PR 자동 게시(`comment`)에는 `whatever-thinking-ai` 전용 `gh` 프로필을 사용합니다. `gh api user --jq .login`이 다른 계정이거나 조회에 실패하면 게시하지 않습니다. 종합 리뷰와 개별 지적에는 AI 작성임을 명시합니다. P1은 공개 동작 또는 패키지 계약 위반, P2는 문서 링크 오류입니다.
-- 같은 커밋을 다시 검사하려면 PR 대화에 `@whatever-thinking-ai` 또는 `@whatever-thinking-ai 리뷰`만 새 댓글로 남깁니다. 15분 간격으로 확인하며 여러 요청은 한 번으로 합칩니다. 자기 댓글, 봇, 인용문과 라인 답글은 호출하지 않습니다. 기존 지적은 중복 게시하지 않으며 재검토에서는 새 지적이 없어도 종합 결과를 남깁니다.
+- PR 자동 게시(`comment`)에는 `whatever-thinking-ai` 전용 `gh` 프로필을 사용합니다. `gh api user --jq .login`이 다른 계정이거나 조회에 실패하면 게시하지 않습니다. 리뷰에는 AI 작성임을 명시합니다. 코드 리뷰에서 P1은 공개 동작 또는 패키지 계약 위반, P2는 문서 링크 오류입니다.
+- 코드 PR의 같은 커밋을 다시 검사하려면 PR 대화에 `@whatever-thinking-ai` 또는 `@whatever-thinking-ai 리뷰`만 새 댓글로 남깁니다. 15분 간격으로 확인하며 여러 요청은 한 번으로 합칩니다. 자기 댓글, 봇, 인용문과 라인 답글은 호출하지 않습니다. 기존 지적은 중복 게시하지 않으며 재검토에서는 새 지적이 없어도 종합 결과를 남깁니다.
 - `omp`에 사용할 모델 제공자 인증을 설정합니다. 기본 모델에 접근할 수 없으면 `HARNESS_MODEL`을 접근 가능한 `omp` 모델 ID로 지정합니다.
 
 #### 다른 AI 도구에서 문서 리뷰 사용
@@ -176,7 +178,7 @@ $env:DALEUI_PR_MODE = 'read'
 bun src/service.ts
 ```
 
-서비스는 포그라운드에서 실행됩니다. 시작할 때 각 작업의 실행 여부를 확인한 뒤 정해진 주기로 반복합니다. 중지하려면 `Ctrl+C`를 누릅니다. `off`는 PR 검토만 끄며 컴포넌트 탐색과 기본 스킬 평가는 계속합니다. `comment`는 검증된 코드 지적을 실제 PR에 게시합니다. 문서 교정안은 어느 모드에서도 게시하지 않습니다.
+서비스는 포그라운드에서 실행됩니다. 시작할 때 각 작업의 실행 여부를 확인한 뒤 정해진 주기로 반복합니다. 중지하려면 `Ctrl+C`를 누릅니다. `off`는 PR 검토만 끄며 컴포넌트 탐색과 기본 스킬 평가는 계속합니다. `comment`는 검증된 코드 지적과 문서 교정 리뷰를 실제 PR에 게시합니다. `read`는 결과만 저장합니다.
 
 개발 중 테스트가 없는 신규 컴포넌트 경로를 실제 Docker/Vitest로 검증하려면 `DALEUI_DOCKER_SMOKE=1 bun test src/review.test.ts -t '테스트 없는 신규 컴포넌트'`를 실행합니다. 임시 저장소만 사용하며 GitHub에 쓰지 않습니다.
 
@@ -194,7 +196,7 @@ bun src/service.ts
 
 Discord 탐색 알림은 테스트 출처, 재현 조건, 기대 동작, Vitest가 기록한 실제 실패, 자동 판정을 구분합니다. 알림의 근거 ID(`fingerprint`)로 `explore.sqlite`의 `evidence`에서 실행한 테스트 원본과 로그 발췌를 찾을 수 있습니다.
 
-문서 교정안은 초안이 아닌 PR에서 수집하고 GitHub에 게시하지 않습니다. 탐색에서 발견한 **이슈 후보는 Discord로만** 전달합니다. PR 리뷰 게시와 별개로 GitHub 이슈는 생성하지 않습니다.
+탐색에서 발견한 **이슈 후보는 Discord로만** 전달합니다. PR 리뷰 게시와 별개로 GitHub 이슈는 생성하지 않습니다.
 
 - 코드 리뷰 반응 조회: `bun run feedback:code <PR 번호>`
 - 문서 교정안 조회·평가: `bun run feedback:docs list unrated`, `bun run feedback:docs vote <ID> <up|down> [이유]`

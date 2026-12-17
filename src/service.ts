@@ -1,6 +1,6 @@
 import {resolve,join} from 'node:path';
-import {reviewDocs} from './docs-review';
-import {command,plan,withState} from './runtime';
+import {reviewDocs,type CachedReview} from './docs-review';
+import {command,plan,recent,withState} from './runtime';
 import {explore} from './explore';
 import {review} from './review';
 import {regressions} from './regressions';
@@ -40,7 +40,13 @@ if(import.meta.main){
       if(result && result.outcome!=='pass') console.error(`skill-eval: ${result.outcome}: ${result.output}`);
     },
   });
-  if(config.mode!=='off')jobs.push({name:'docs-review',minutes:15,run:()=>withState(join(dir,'docs'),'review',ctx=>reviewDocs(ctx))});
+  const docsDir = join(dir,'docs');
+  if(config.mode!=='off')jobs.push({name:'docs-review',minutes:15,run:()=>{
+    let cache:CachedReview[]|undefined;
+    return withState(docsDir,'review',ctx=>reviewDocs({...ctx,publish:config.mode==='comment',
+      cached:()=>cache ??= recent(docsDir,'review',200).map(row=>row.body as CachedReview),
+    }));
+  }});
   await Promise.all(jobs.map(async job=>{for(;;){
     try {await job.run();}catch(e){console.error(`${job.name}: ${e instanceof Error?e.message:String(e)}`);}
     await Bun.sleep(job.minutes*60_000);
