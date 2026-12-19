@@ -22,7 +22,7 @@
 
   <g transform="translate(0 16)">
     <path class="rule" d="M24 0h852"/>
-    <text x="24" y="34" class="section">04 · 공통 Docker 검증 · 탐색과 코드 PR</text>
+    <text x="24" y="34" class="section">05 · 공통 Docker 검증 · 탐색과 코드 PR</text>
     <rect x="24" y="49" width="852" height="61"/>
     <text x="42" y="74" class="label">검사마다 git archive로 지정 SHA만 새 Docker 볼륨에 복원</text>
     <text x="42" y="97" class="note">작업 트리·.git·호스트 마운트·호스트 환경 변수 없이 시작</text>

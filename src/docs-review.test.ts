@@ -1,5 +1,11 @@
 import {expect,test} from 'bun:test';
 import {reviewDocs} from './docs-review';
+import {trackThreads} from './docs-lifecycle';
+
+async function confirmFindings(prompt:string) {
+  const {candidates}=JSON.parse(prompt.split('\n').at(-1)!);
+  return JSON.stringify(candidates.map(({id}:{id:string})=>({id,verdict:'keep',objection:'원문도 검토',reason:'문맥상 수정이 필요합니다.'})));
+}
 
 test('한국어 참고 자료를 제한하고 기술 정보가 달라진 제안만 제외한다',async()=>{
   const original='`checked`를 3초 동안 [유지](/guide)해 보세요.';
@@ -119,16 +125,17 @@ test('backfills reviewed heads, deduplicates after a lost receipt, and reruns on
     }
     const path=args.at(-1)!;
     if(path.includes('/issues/2/comments'))return JSON.stringify([comments]);
+    if(args[1]==='graphql')return JSON.stringify([{data:{repository:{pullRequest:{reviewThreads:{nodes:[]}}}}}]);
     if(path.includes('/pulls/2/reviews'))return JSON.stringify([reviews]);
     if(path.includes('/pulls/2/files'))return JSON.stringify([[{filename:'guide.md',patch:'@@ -10 +10,2 @@\n 문맥\n+사용해 보세요.'}]]);
     throw Error('unexpected request');
   };
   const edit=async()=>{
     edits++;
-    return JSON.stringify([{original:'사용해 보세요.',rewrite:'사용합니다.',reason:'설명 <img> @editor'}]);
+    return JSON.stringify([{kind:'clarity',original:'사용해 보세요.',rewrite:'사용합니다.',reason:'설명 <img> @editor'}]);
   };
   // First scan stays read-only; its cached head must not suppress initial publication.
-  const publish={...ctx,publish:true};
+  const publish={...ctx,publish:true,critic:confirmFindings};
   await reviewDocs(ctx,query,edit);
   await reviewDocs(publish,query,edit);
   expect(reports.at(-1)?.error).toContain('response lost');
@@ -179,6 +186,7 @@ test('새 커밋과 상태 유실 후에도 문서 자동 리뷰는 PR당 한 �
       return '1';
     }
     const path=args.at(-1)!;
+    if(args[1]==='graphql')return JSON.stringify([{data:{repository:{pullRequest:{reviewThreads:{nodes:[]}}}}}]);
     if(path.includes('/reviews?'))return JSON.stringify([reviews]);
     if(path.includes('/comments?'))return JSON.stringify([requested ? [
       {id:9,body:`@${reviewer}`,author_association:'MEMBER',user:{login:'editor',type:'User'}}
@@ -201,6 +209,222 @@ test('새 커밋과 상태 유실 후에도 문서 자동 리뷰는 PR당 한 �
   await scan({});
   expect(edits).toBe(2);
   expect(reviews.map(r=>r.commit_id)).toEqual(['first','next']);
+});
+
+test('재리뷰는 해결된 논의와 답글을 파일별로 참고하고 기존 제안의 반복과 번복을 차단한다',async()=>{
+  const reviewer='whatever-thinking-ai',file='guide.md';
+  const past={id:'1',author:{login:reviewer},body:'**AI 문서 교정 제안**\n- 원문: 기존 문장&#46;\n- 제안: 바꾼 문장&#46;\n- 이유: 설명\n\n```suggestion\n적용한 문장.\n```'};
+  const reply={id:'2',author:{login:'editor'},body:'공통 문구라 유지합니다.'};
+  const thread={path:file,isResolved:true,isOutdated:true,root:{nodes:[past]},recent:{nodes:[past,reply]}};
+  const page=(node:typeof thread)=>({data:{repository:{pullRequest:{reviewThreads:{nodes:[node]}}}}});
+  const sent:{body:string;comments:{line:number;body:string}[]}[]=[];
+  const reports:Record<string,unknown>[]=[];
+  const ctx={state:{},publish:true,critic:confirmFindings,report:(r:Record<string,unknown>)=>reports.push(r)};
+  let unavailable=true;
+  const query=async(args:string[],input?:string)=>{
+    const path=args.at(-1)!;
+    if(args[1]==='list')return JSON.stringify([{number:7,headRefOid:'b',author:{login:'editor'}}]);
+    if(args[1]==='view')return 'b';
+    if(args[1]==='user')return reviewer;
+    if(args[1]==='graphql'){
+      if(unavailable)throw Error('history unavailable');
+      return JSON.stringify([page({...thread,path:'other.md',root:{nodes:[{...past,body:'다른 파일 논의'}]}}),page(thread)]);
+    }
+    if(args.includes('POST')){sent.push(JSON.parse(input!));return '1';}
+    if(path.includes('/issues/'))return JSON.stringify([['용어를 통일합니다.',`@${reviewer}`].map((body,id)=>({
+      body,id:id+1,user:{login:'editor',type:'User'},author_association:'MEMBER'
+    }))]);
+    if(path.includes('/reviews?'))return JSON.stringify([[{user:{login:'editor'},body:'검토 완료한 사안입니다.'}]]);
+    if(path.includes('/files?'))return JSON.stringify([[{filename:file,patch:'@@ -0,0 +1,4 @@\n+기존 문장.\n+바꾼 문장.\n+새 문장.\n+적용한 문장.'}]]);
+    throw Error('unexpected request');
+  };
+  const prompts:string[]=[];
+  const edit=async(prompt:string)=>{
+    prompts.push(prompt);
+    return JSON.stringify(['기존 문장.','바꾼 문장.','새 문장.','적용한 문장.'].map(original=>({kind:'clarity',original,rewrite:'다듬은 문장.',reason:'설명'})));
+  };
+  await reviewDocs(ctx,query,edit);
+  expect(reports[0].error).toContain('history unavailable');
+  expect(prompts).toHaveLength(0);
+  expect(sent).toHaveLength(0);
+  unavailable=false;
+  await reviewDocs(ctx,query,edit);
+  await reviewDocs(ctx,query,edit);
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain(reply.body);
+  expect(prompts[0]).toContain('"resolved":true');
+  expect(prompts[0]).toContain('"outdated":true');
+  expect(prompts[0]).toContain('검토 완료한 사안입니다.');
+  expect(prompts[0]).toContain('용어를 통일합니다.');
+  expect(prompts[0]).not.toContain('다른 파일 논의');
+  expect(sent).toHaveLength(1);
+  expect(sent[0].comments).toEqual([expect.objectContaining({line:3})]);
+  expect(reports.at(-1)?.suggestions).toEqual([expect.objectContaining({original:'새 문장.'})]);
+});
+
+test('제외한 PR은 건너뛰고 6건을 넘는 오해 소지도 게시하며 온전한 일반 문장만 적용할 수 있다',async()=>{
+  const sent:{body:string;comments:{body:string;path:string}[]}[]=[];
+  const files=['a.md','b.mdx'].map(filename=>({filename,patch:'@@ -0,0 +1,4 @@\n+첫 문장입니다.\n+앞부분 그대로 두기\n+마크업입니다.\n+마지막입니다.'}));
+  const query=async(args:string[],input?:string)=>{
+    if(args[1]==='list')return JSON.stringify([{title:'[SKIP DOCS-REVIEW] 작업 중'},{labels:[{name:'skip-docs-review'}]},{}]
+      .map((opts,i)=>({number:i+1,title:'문서',labels:[],author:{login:'editor'},headRefOid:'a',...opts})));
+    if(args[1]==='user')return 'whatever-thinking-ai';
+    if(args[1]==='view')return 'a';
+    if(args.includes('POST')){sent.push(JSON.parse(input!));return '1';}
+    if(args.at(-1)?.includes('/files?'))return JSON.stringify([files]);
+    return '[[]]';
+  };
+  const reports:Record<string,unknown>[]=[];
+  await reviewDocs({state:{},publish:true,critic:confirmFindings,report:r=>reports.push(r)},query,async()=>JSON.stringify([
+    {original:'첫 문장입니다.',rewrite:'첫째 문장입니다.'},
+    {original:'그대로 두기',rewrite:'그대로 둡니다.'},
+    {original:'마크업입니다.',rewrite:'<수정>합니다.'},
+    {original:'마지막입니다.',rewrite:'끝입니다.'},
+  ].map(s=>({...s,kind:'clarity',reason:'설명'}))));
+  expect(reports).toEqual([expect.objectContaining({pr:3,inline:8})]);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].comments.map(c=>c.path)).toEqual(['a.md','a.md','a.md','a.md','b.mdx','b.mdx','b.mdx','b.mdx']);
+  expect(sent[0].comments.every(c=>c.body.includes('alt="P2" src="https://img.shields.io/badge/P2-yellow?style=flat"'))).toBe(true);
+  expect(sent[0].comments[0].body).toContain('```suggestion\n첫째 문장입니다.\n```');
+  expect(sent[0].comments[1].body).not.toContain('```suggestion');
+  expect(sent[0].comments[2].body).toContain('&#60;수정&#62;');
+});
+
+test('근거가 있는 오류만 P1에 남기고 문체는 P3 요약으로 묶어 재시작 후에도 중복 게시하지 않는다',async()=>{
+  const reviewer='whatever-thinking-ai';
+  const reviews:{body:string;comments:{body:string}[];user:{login:string}}[]=[];
+  const patch='@@ -1,2 +1,4 @@\n-삭제한 설명입니다.\n 기본값은 `false`입니다.\n+기본값은 `true`입니다.\n+버튼을 누르세요.\n+상태를 봅니다.';
+  const query=async(args:string[],input?:string)=>{
+    const path=args.at(-1)!;
+    if(args[1]==='list')return JSON.stringify([{number:8,headRefOid:'a',author:{login:'editor'}}]);
+    if(args[1]==='view')return 'a';
+    if(args[1]==='user')return reviewer;
+    if(args[1]==='graphql')return JSON.stringify([{data:{repository:{pullRequest:{reviewThreads:{nodes:[]}}}}}]);
+    if(args.includes('POST')){reviews.push({...JSON.parse(input!),user:{login:reviewer}});return '1';}
+    if(path.includes('/reviews?'))return JSON.stringify([reviews]);
+    if(path.includes('/issues/'))return JSON.stringify([reviews.length?[{id:10,user:{login:'editor',type:'User'},author_association:'MEMBER',body:`@${reviewer}`}]:[]]);
+    return JSON.stringify([[{filename:'a.md',patch}]]);
+  };
+  const fix={kind:'technical',original:'기본값은 `true`입니다.',rewrite:'기본값은 `false`입니다.',reason:'명세와 다릅니다.',evidence:'기본값은 `false`입니다.'};
+  const styles=[{kind:'style',original:'버튼을 누르세요.',rewrite:'버튼을 누릅니다.',reason:'종결형 @user'},
+    {original:'상태를 봅니다.',rewrite:'상태를 확인합니다.',reason:'어휘'}];
+  const scan=()=>reviewDocs({state:{},publish:true,critic:confirmFindings,report:()=>{}},query,async()=>JSON.stringify(reviews.length ?
+    styles.map(s=>({...s,kind:'clarity',rewrite:'새로운 문구입니다.'})) : [
+      {...fix,evidence:'삭제한 설명입니다.'},{...fix,evidence:undefined},{...fix,rewrite:'기본값은 `other`입니다.'},
+      {...fix,evidence:'없는 문장입니다.'},fix,...styles,
+    ]));
+  await scan();
+  await scan();
+  expect(reviews).toHaveLength(2);
+  expect(reviews[0].comments).toHaveLength(1);
+  expect(reviews[0].comments[0].body).toContain('alt="P1"');
+  expect(reviews[0].comments[0].body).toContain('근거: 기본값은 &#96;false&#96;');
+  expect(reviews[0].comments[0].body).not.toContain('other');
+  expect(reviews[0].body).toContain('<summary><sub><sub><img alt="P3" src="https://img.shields.io/badge/P3-blue?style=flat"');
+  expect(reviews[0].body).toContain('선택 사항 · 문체와 어휘 2건');
+  expect(reviews[0].body).toContain('버튼을 누릅니다');
+  expect(reviews[0].body).not.toContain('@user');
+  expect(reviews[1].comments).toEqual([]);
+  expect(reviews[1].body).toContain('게시할 교정 제안이 없습니다.');
+});
+
+test('버전별 구현과 대조한 후보도 반박 결과가 불완전하면 게시하지 않고 기각·강등 결과를 반영한다',async()=>{
+  const file='src/content/docs/switch.mdx',commit='f'.repeat(40),path='src/components/Switch/Switch.tsx';
+  const source='export function Switch({\n  checked = false,\n}) {}';
+  const prompts:string[]=[],reports:Record<string,unknown>[]=[],sent:{comments:{body:string}[];body:string}[]=[];
+  const query=async(args:string[],input?:string)=>{
+    if(args[1]==='list')return JSON.stringify([{number:3,headRefOid:'a',author:{login:'writer'}}]);
+    if(args[1]==='user')return 'whatever-thinking-ai';
+    if(args[1]==='view')return 'a';
+    if(args.includes('POST')){sent.push(JSON.parse(input!));return '1';}
+    if(args.at(-1)?.includes('/files?'))return JSON.stringify([[{filename:file,patch:'@@ -0,0 +1,3 @@\n+기본으로 켜집니다.\n+첫 항목입니다.\n+상태를 봅니다.'}]]);
+    return '[[]]';
+  };
+  const edits=[
+    {kind:'technical',original:'기본으로 켜집니다.',rewrite:'기본으로 꺼집니다.',reason:'초깃값이 다릅니다.',evidence:'checked = false,'},
+    {kind:'clarity',original:'첫 항목입니다.',rewrite:'첫 번째 항목입니다.',reason:'어순'},
+    {kind:'clarity',original:'상태를 봅니다.',rewrite:'상태를 확인합니다.',reason:'표현'},
+  ];
+  let invalid=true;
+  const ctx={state:{},publish:true,report:(r:Record<string,unknown>)=>reports.push(r),
+    implementations:async()=>new Map([[file,{source,path,version:'1.5.0',commit,component:'Switch'}]])};
+  const run=()=>reviewDocs(ctx,query,async prompt=>{
+    prompts.push(prompt);
+    if (prompt.includes('독립적으로 각 교정안')) {
+      if (invalid) return '[]';
+      const verified=JSON.parse(await confirmFindings(prompt));
+      verified[1].verdict='drop';
+      verified[2].verdict='style';
+      return JSON.stringify(verified.reverse());
+    }
+    return JSON.stringify(edits);
+  });
+  await run();
+  expect(sent).toHaveLength(0);
+  expect(reports[0].error).toContain('반박');
+  invalid=false;
+  await run();
+  expect(prompts).toHaveLength(4);
+  expect(prompts.every(s=>s.includes('checked = false,'))).toBe(true);
+  expect(sent[0].comments).toHaveLength(1);
+  expect(sent[0].comments[0].body).toContain(`/blob/${commit}/${path}#L2`);
+  expect(sent[0].comments[0].body).toContain('Resolve conversation');
+  expect(sent[0].body).not.toContain('첫 번째');
+  expect(sent[0].body).toContain('상태를 확인합니다');
+  expect(reports.at(-1)).toMatchObject({checked:['Switch@1.5.0'],rejected:1,style:1});
+});
+
+test('첫 봇 리뷰만 편집하고 Resolve와 수정을 구분하며 재발해도 새 댓글을 자동으로 달지 않는다',async()=>{
+  const user={login:'whatever-thinking-ai'},writer={login:'writer',type:'User'};
+  const reviews=[{id:1,user:writer,body:'<!-- daleui-harness:docs-review:inline:0 -->'},
+    {id:2,user,body:'과거 요약\n<!-- daleui-harness:docs-review:inline:0 -->'},
+    {id:3,user,body:'두 번째 요약\n<!-- daleui-harness:docs-review:inline:0 -->'}];
+  const root={id:'c',author:user,body:'- 원문: 기존 문장\n- 제안: 교정 문장',url:'https://github.com/DaleStudy/daleui.com/pull/4#discussion_r42'};
+  const thread={path:'guide.md',isResolved:false,isOutdated:false,root:{nodes:[root]},recent:{nodes:[root,{id:'r',author:writer,body:'확인 중입니다.'}]}};
+  const delivery={request:0,checkedAt:0},state={docsDeliveries:{4:delivery}};
+  let text='기존 문장',head='a',calls=0;
+  const writes:string[]=[],errors:unknown[]=[];
+  const query=async(args:string[],input?:string)=>{
+    if(args[1]==='list')return JSON.stringify([{number:4,headRefOid:head,author:writer}]);
+    if(args[1]==='user')return user.login;
+    if(args[1]==='view')return head;
+    if(args[1]==='graphql')return JSON.stringify([{data:{repository:{pullRequest:{reviewThreads:{nodes:[thread]}}}}}]);
+    if(input){
+      writes.push(`${args[2]} ${args[3]}`);
+      reviews[1].body=JSON.parse(input).body;
+      return '2';
+    }
+    const path=args.at(-1)!;
+    if(path.includes('/issues/'))return JSON.stringify([[{id:5,user:writer,author_association:'MEMBER',body:`@${user.login}`} ]]);
+    if(path.includes('/reviews?'))return JSON.stringify([reviews]);
+    return JSON.stringify([[{filename:'guide.md',patch:`@@ -0,0 +1 @@\n+${text}`}]]);
+  };
+  const scan=async()=>{
+    delivery.checkedAt=0;
+    await reviewDocs({state,publish:true,report:r=>{if(r.error)errors.push(r.error);}},query,async()=>{calls++;return '[]';});
+    return reviews[1].body;
+  };
+  expect(await scan()).toContain('논의 중 1건');
+  thread.recent.nodes[1].body='이 문장은 그대로 두겠습니다. 공통 안내입니다.';
+  expect(await scan()).toContain('원문 유지 1건');
+  thread.isResolved=true;
+  expect(await scan()).toContain('해결 처리 1건');
+  await scan();
+  head='b';text='교정 문장';thread.isOutdated=true;
+  expect(await scan()).toContain('수정 확인 1건');
+  head='c';text='기존 문장';
+  expect(await scan()).toContain('재발 1건');
+  expect(reviews[1].body).toContain('docs-review:inline:5');
+  expect(reviews[1].body).toContain('Resolve conversation');
+  expect(errors).toEqual([]);
+  expect(writes).toEqual(Array(5).fill('PUT repos/DaleStudy/daleui.com/pulls/4/reviews/2'));
+  expect(calls).toBe(1);
+});
+
+test('이전 코드로 밀린 스레드를 수정으로 간주하지 않고 사람이 다시 열면 표시한다',()=>{
+  const t={id:'r',path:'guide.md',resolved:false,outdated:true,replied:false,body:'- 원문: 이전 표현\n- 제안: 새 표현'};
+  expect(trackThreads([t],{},new Map()).states.r).toBe('원문 변경');
+  expect(trackThreads([t],{r:'해결 처리'},new Map()).states.r).toBe('다시 열림');
 });
 
 test('posts an empty-result review for Korean prose but not for code-only changes',async()=>{
@@ -230,8 +454,8 @@ test('migrates the exact head legacy review to added-line ranges without guessin
   ];
   const sent:{body:string;comments:unknown[]}[]=[];
   const ctx={
-    state:{docsDeliveries:{7:{head,request:0}}},publish:true,report:()=>{},
-    cached:()=>[{repo,pr:7,head,published:true,suggestions:items.map((s,i)=>({...s,id:String(i),file}))}],
+    state:{docsDeliveries:{7:{head,request:0}}},publish:true,critic:confirmFindings,report:()=>{},
+    cached:()=>[{repo,pr:7,head,published:true,suggestions:items.map((s,i)=>({...s,id:String(i),file,kind:'clarity' as const}))}],
   };
   const query=async(args:string[],input?:string)=>{
     const path=args.at(-1)!;

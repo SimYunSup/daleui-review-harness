@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="536" viewBox="0 0 1000 536" role="img" aria-labelledby="title desc">
+  <title id="title">코드와 문서가 리뷰로 올라가는 과정</title>
+  <desc id="desc">코드는 기준과 변경 커밋에서 비교하고 문서는 고정 버전의 구현과 대조합니다. 기존 논의와 반례를 확인한 후 새 지적만 게시하고 첫 종합 리뷰에 상태를 기록합니다.</desc>
+  <rect width="1000" height="536" rx="18" fill="#f2f6fc"/>
+  <g font-family="Pretendard,Apple SD Gothic Neo,Malgun Gothic,Noto Sans CJK KR,sans-serif" fill="#132d52">
+    <g fill="white" stroke-width="1.6"><rect x="28" y="26" width="458" height="180" rx="12" stroke="#86aae6"/><rect x="514" y="26" width="458" height="180" rx="12" stroke="#79baae"/></g>
+    <g font-size="17" font-weight="700"><text x="53" y="61" fill="#1759c2">01A　 /　 daleui</text><text x="539" y="61" fill="#006857">01B　 /　 daleui.com</text></g>
+    <g font-size="25" font-weight="750"><text x="53" y="103">코드 · 같은 실패가 반복되나?</text><text x="539" y="103">문서 · 설명과 구현이 맞나?</text></g>
+    <g font-size="19" fill="#354f73"><text x="53" y="144">변경 커밋에서 실패를 두 번 재현하고</text><text x="53" y="175">기존 기능은 기준 커밋과 비교합니다.</text><text x="539" y="144">문서가 쓰는 패키지 버전을 고정하고</text><text x="539" y="175">추가된 문장과 소스 코드를 대조합니다.</text></g>
+    <g stroke="#54759f" stroke-width="2" fill="none"><path d="M257 207v10q0 12 12 12h462q12 0 12-12v-10M500 229v21m-7-8 7 8 7-8M500 358v38m-7-8 7 8 7-8"/></g>
+    <rect x="28" y="253" width="944" height="105" rx="12" fill="#17365f"/>
+    <g font-size="23" font-weight="700" fill="white"><text x="54" y="296">02　반박 검증</text><text x="264" y="296">이미 논의했거나, 원문이 맞을 수도 있지 않을까?</text></g>
+    <text x="264" y="331" font-size="18" fill="#d1e4ff">근거가 부족한 지적은 빼고, 단순한 문체 제안은 별도로 모읍니다.</text>
+    <rect x="28" y="400" width="944" height="109" rx="12" fill="white" stroke="#b3c7e2" stroke-width="1.6"/>
+    <g font-size="23" font-weight="700"><text x="54" y="444" fill="#1759c2">03　리뷰 게시</text><text x="264" y="444">새 지적은 해당 줄에, 진행 상황은 첫 요약에</text></g>
+    <text x="264" y="480" font-size="18" fill="#354f73">사람이 닫은 스레드와 실제 수정이 확인된 지적을 구분합니다.</text>
+  </g>
+</svg>

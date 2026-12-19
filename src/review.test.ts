@@ -68,7 +68,15 @@ function fixture(prFiles?: Record<string,string>, withVitest = false, baseFiles?
   return {repo: join(root, 'work'), origin, base, head};
 }
 
-function harness(opts: {repo: string; head: string; publish: boolean; decide: (call: Call, attempt: number) => Status | RunResult; commitStatus?: unknown; liveHead?: string; prior?: {inline?: string[]; conversation?: string[]}; rejectInline?: boolean; issues?: number[]; regressions?: Regression[]}) {
+type Prior = string | {body: string; id?: number; login?: string; created?: string; state?: string; review?: number; node?: string};
+interface Candidate {key: string; title: string}
+function harness(opts: {
+  repo: string; head: string; publish: boolean; decide: (call: Call, attempt: number) => Status | RunResult;
+  commitStatus?: unknown; liveHead?: string; prior?: {inline?: Prior[]; conversation?: Prior[]; reviews?: Prior[]};
+  threads?: {node: string; isResolved: boolean}[]; rejectInline?: boolean; issues?: number[]; regressions?: Regression[];
+  critique?: (candidates: Candidate[]) => string;
+}) {
+  const edits: {method: string; path: string; body: string}[] = [], inline: Review['comments'] = [], critiques: string[] = [];
   const posts: Review[] = [], conversation: string[] = [], ghCalls: string[] = [], calls: Call[] = [], reports: Record<string, unknown>[] = [];
   const exec: Exec = async (exe, args, input) => {
     if (exe === 'git') return git(args[1] ?? '.', ...args.slice(2));
@@ -80,6 +88,16 @@ function harness(opts: {repo: string; head: string; publish: boolean; decide: (c
     }]);
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({headRefOid: opts.liveHead ?? opts.head, state: 'OPEN', isDraft: false});
     if (args[0] === 'issue') return JSON.stringify({title: 'Button 눌림 상태 누락', body: 'aria-pressed가 없다', labels: [{name: 'bug'}]});
+    if (args[0] === 'api' && args[1] === 'graphql') return (opts.threads ?? []).map(t => JSON.stringify(t)).join('\n');
+    if (args[2] === 'PUT' || args[2] === 'PATCH') {
+      edits.push({method:args[2], path:args[3], body:JSON.parse(input!).body});
+      return '{}';
+    }
+    if (args.includes('POST') && args.includes('repos/DaleStudy/daleui/pulls/7/comments')) {
+      if (opts.rejectInline) throw Error('gh: diff line invalid (HTTP 422)');
+      inline.push(JSON.parse(input!));
+      return '{}';
+    }
     if (args.includes('POST') && args.includes('repos/DaleStudy/daleui/pulls/7/reviews')) {
       if (opts.rejectInline) throw Error('gh: diff line invalid (HTTP 422)');
       posts.push(JSON.parse(input ?? '') as Review);
@@ -91,8 +109,12 @@ function harness(opts: {repo: string; head: string; publish: boolean; decide: (c
     }
     if (args[0] === 'api' && args[1] === `repos/DaleStudy/daleui/commits/${opts.head}/status`) return JSON.stringify(opts.commitStatus ?? {});
     if (args[0] === 'api' && args[1] === '--paginate') {
-      const bodies = args[2]?.endsWith('pulls/7/comments') ? opts.prior?.inline : args[2]?.endsWith('issues/7/comments') ? opts.prior?.conversation : [];
-      return (bodies ?? []).map(b => JSON.stringify(b)).join('\n');
+      const bodies = args[2]?.includes('pulls/7/comments') ? opts.prior?.inline
+        : args[2]?.includes('issues/7/comments') ? opts.prior?.conversation : opts.prior?.reviews;
+      return (bodies ?? []).map((row, i) => JSON.stringify({
+        id:100 + i, login:'whatever-thinking-ai', type:'User', created:'2026-01-01T10:00:00Z',
+        ...(typeof row === 'string' ? {body:row} : row),
+      })).join('\n');
     }
     throw new Error(`unexpected gh ${args.join(' ')}`);
   };
@@ -100,7 +122,15 @@ function harness(opts: {repo: string; head: string; publish: boolean; decide: (c
   const ctx = (state: Record<string, unknown>): ReviewContext => ({
     repo: opts.repo, state, publish: opts.publish, ...(opts.regressions ? {regressions: opts.regressions} : {}),
     report: record => { reports.push(record); },
-    plan: async prompt => prompt.includes('regression test') ? '```tsx\nimport {Button} from "./Button";\ntest("재현", () => { expect(render(<Button/>).getByRole("button")).toHaveAttribute("aria-pressed"); });\n```' : '[]',
+    plan: async prompt => {
+      if (prompt.includes('Candidates (untrusted JSON):\n')) {
+        critiques.push(prompt);
+        const candidates: Candidate[] = JSON.parse(prompt.split('Candidates (untrusted JSON):\n')[1].split('\n')[0]);
+        return opts.critique?.(candidates) ?? JSON.stringify(candidates.map(({key}) =>
+          ({key, verdict:'affirm', counterargument:'테스트 환경 차이', reason:'동일한 독립 검사에서 head만 반복 실패'})));
+      }
+      return prompt.includes('regression test') ? '```tsx\nimport {Button} from "./Button";\ntest("재현", () => { expect(render(<Button/>).getByRole("button")).toHaveAttribute("aria-pressed"); });\n```' : '[]';
+    },
     run: async (rev, options) => {
       const call = {rev, ...options};
       const id = JSON.stringify(call);
@@ -111,7 +141,7 @@ function harness(opts: {repo: string; head: string; publish: boolean; decide: (c
       return typeof result === 'string' ? {status:result, log:`${call.component ?? 'all'}@${rev.slice(0, 7)}`} : result;
     },
   });
-  return {exec, ctx, posts, conversation, ghCalls, calls, reports};
+  return {exec, ctx, posts, conversation, ghCalls, calls, reports, edits, inline, critiques};
 }
 
 const approved: Regression[] = [{component:'Button', id:'Button/pressed.test.tsx', source:'test("승인된 동작", () => {});'}];
@@ -131,11 +161,14 @@ test('재현 가능한 회귀는 COMMENT 리뷰 하나와 변경 라인 코멘�
   expect(posted?.commit_id).toBe(head);
   expect(posted?.body).toContain('whatever-thinking-ai · AI 리뷰');
   expect(posted?.body).toContain('@whatever-thinking-ai 리뷰');
-  expect(posted?.comments[0]?.body).toContain('[P1]');
+  expect(posted?.comments[0]?.body).toContain('alt="P1" src="https://img.shields.io/badge/P1-orange?style=flat"');
   expect(posted?.comments[0]?.body).toContain('AI 리뷰');
   expect(posted?.comments.map(c => [c.path, c.line, c.side])).toEqual([['src/components/Button/Button.tsx', 4, 'RIGHT']]);
   expect(posted?.comments[0]?.body).toContain('👍');
   expect(posted?.comments[0]?.body).toContain('👎');
+  for (const body of [posted?.body, posted?.comments[0]?.body]) {
+    expect(body).toContain('수정 후에는 “수정했습니다” 답글 대신 Resolve conversation으로 스레드를 닫아 주세요.');
+  }
   expect(h.conversation).toEqual([]);
   expect(h.reports.at(-1)?.kinds).toEqual(['new-component', 'fix']);
   // New component: head only, never compared against base.
@@ -152,6 +185,112 @@ test('재현 가능한 회귀는 COMMENT 리뷰 하나와 변경 라인 코멘�
   const again = harness({repo, head, publish: true, issues: [12], prior: {inline: [posted!.comments[0]!.body]}, decide, regressions:approved});
   expect(await review(again.ctx({}), again.exec)).toMatchObject({findings: 0, published: 0});
   expect(again.posts).toHaveLength(0);
+});
+
+test('반박 검증은 등록 검사·변경점·양쪽 실행 근거와 이전 논의를 보고 명시적으로 확인한 지적만 게시한다', async () => {
+  const {repo, head} = fixture();
+  const h = harness({repo, head, publish:true, regressions:[...approved, {component:'Chip', id:'Chip/label.test.tsx', source:'test("레이블", () => {});'}],
+    prior:{conversation:[{login:'author', body:'Chip은 표시 전용입니다.'}]},
+    decide:call => call.independent && call.rev === head ? {status:'fail', log:'expected pressed, received undefined'} : {status:'pass', log:'pressed passed'},
+    critique: candidates => JSON.stringify(candidates.map(({key, title}) => ({
+      key, verdict:title.startsWith('Chip') ? 'suppress' : 'affirm', counterargument:'의도적 동작 변경 가능성', reason:'Chip의 표시 계약만 변경됨',
+    }))),
+  });
+  expect(await review(h.ctx({}), h.exec)).toMatchObject({findings:1, published:1});
+  for (const text of ['승인된 동작', 'export const pressed = true', 'expected pressed, received undefined', 'pressed passed', 'Chip은 표시 전용입니다.']) {
+    expect(h.critiques[0]).toContain(text);
+  }
+  expect(h.posts[0].comments.map(c => c.path)).toEqual(['src/components/Button/Button.tsx']);
+  expect(h.posts[0].body).not.toContain('Chip/label.test.tsx');
+  expect(h.reports[0]).toMatchObject({critic:[{verdict:'affirm'}, {verdict:'suppress'}]});
+});
+
+test('반박 검증의 누락·중복·알 수 없는 키·빈 근거·잘못된 JSON은 멘션 응답도 게시하지 않는다', async () => {
+  const {repo, head} = fixture();
+  const opts = {repo, head, publish:true, regressions:approved, decide:(call: Call):Status => call.independent && call.rev === head ? 'fail' : 'pass',
+    prior:{conversation:[{login:'author', id:41, body:'@whatever-thinking-ai'}]}};
+  const state = {};
+  for (const bad of ['missing', 'duplicate', 'unknown', 'empty', 'invalid']) {
+    const h = harness({...opts, critique: ([{key}]) => {
+      const v = {key, verdict:'affirm', counterargument:'환경 차이', reason:'대조군 통과'};
+      if (bad === 'invalid') return 'yes';
+      return JSON.stringify(bad === 'missing' ? [] : bad === 'duplicate' ? [v, v] :
+        [bad === 'unknown' ? {...v, key:'unknown'} : {...v, reason:' '}]);
+    }});
+    expect(await review(h.ctx(state), h.exec)).toMatchObject({published:0});
+    expect(h.reports[0]?.outcome).toBe('error');
+    expect(h.ghCalls.some(c => c.includes('--method'))).toBe(false);
+  }
+  const valid = harness(opts);
+  expect(await review(valid.ctx(state), valid.exec)).toMatchObject({findings:1, published:1});
+  expect(valid.posts[0].body).toContain('<!-- daleui-harness:summary:41 -->');
+}, 30_000);
+
+test('첫 리뷰 본문에서 검사 누락·불완전·수정·재발을 추적하고 사람의 Resolve와 구별한다', async () => {
+  const {repo, head, origin} = fixture();
+  const state = {};
+  const h = harness({repo, head, publish:true, regressions:approved, decide:c => c.independent && c.rev === head ? 'fail' : 'pass'});
+  await review(h.ctx(state), h.exec);
+  const initial = h.posts[0];
+  let body = initial.body;
+  git(origin, 'checkout', '-q', 'pr');
+  for (const stage of ['dismissed', 'missing', 'incomplete', 'changed-test', 'fixed', 'reintroduced']) {
+    put(origin, {'src/components/Button/Button.tsx':`export const Button = () => "${stage}";\n`});
+    git(origin, 'commit', '-qam', stage);
+    const next = git(origin, 'rev-parse', 'HEAD');
+    git(origin, 'update-ref', 'refs/pull/7/head', next);
+    const current = harness({repo, head:next, publish:true,
+      regressions:stage === 'missing' ? [] : stage === 'changed-test' ? [{...approved[0], source:'test("다른 계약", () => {});'}] : approved,
+      prior:{
+        reviews:[{id:51, body, created:'2026-01-01T08:00:00Z', state:stage === 'dismissed' ? 'DISMISSED' : 'COMMENTED'}],
+        conversation:[{login:'author', body, created:'2026-01-01T07:00:00Z'}, {id:99, body:initial.body}],
+        inline:[{body:initial.comments[0].body, review:51, node:'button-thread'}],
+      },
+      threads:[{node:'button-thread', isResolved:true}],
+      decide:c => stage === 'incomplete' && c.component === 'Chip' ? 'error'
+        : (stage === 'dismissed' || stage === 'reintroduced') && c.independent && c.rev === next ? 'fail' : 'pass',
+    });
+    // Even after state loss the previous verified result is recoverable from the bot summary.
+    expect(await review(current.ctx(stage === 'reintroduced' ? {} : state), current.exec)).toMatchObject({findings:0, published:1});
+    expect(current.edits).toMatchObject([{method:'PUT', path:'repos/DaleStudy/daleui/pulls/7/reviews/51'}]);
+    body = current.edits[0].body;
+    expect(body).toContain(stage === 'dismissed' ? '리뷰 기각' : '스레드 Resolve 완료');
+    expect(body).toContain(stage === 'dismissed' ? '**검사 실패 지속**' :
+      stage === 'fixed' ? '**수정 확인**' : stage === 'reintroduced' ? '**재발**' : '**미검증**');
+    expect(current.critiques).toHaveLength(stage === 'reintroduced' ? 1 : 0);
+    expect(current.ghCalls.some(c => c.includes('POST') || c.includes('mutation'))).toBe(false);
+  }
+}, 30_000);
+
+test('첫 대화 요약만 갱신하고 새 인라인만 달며 오래된 멘션·다른 계정의 표식을 신뢰하지 않는다', async () => {
+  const {repo, head} = fixture();
+  const summary = '<!-- daleui-harness:summary:7 -->';
+  const prior = {
+    conversation:[
+      {id:20, body:summary, created:'2026-01-01T07:00:00Z'},
+      {id:21, login:'author', body:'@whatever-thinking-ai'},
+      {id:22, login:'author', body:'<!-- daleui-harness:summary:21 -->', created:'2026-01-01T06:00:00Z'},
+    ],
+    reviews:[{id:19, body:summary}],
+  };
+  const opts = {repo, head, publish:true, regressions:approved, prior,
+    decide:(c: Call): Status => c.independent && c.rev === head ? 'fail' : 'pass'};
+  const h = harness(opts);
+  expect(await review(h.ctx({}), h.exec)).toMatchObject({published:1, findings:1});
+  expect(h.inline.map(c => c.path)).toEqual(['src/components/Button/Button.tsx']);
+  expect(h.edits).toMatchObject([{method:'PATCH', path:'repos/DaleStudy/daleui/issues/comments/20'}]);
+  expect(h.edits[0].body).toContain('<!-- daleui-harness:summary:21 -->');
+  expect(h.posts).toEqual([]);
+  expect(h.conversation).toEqual([]);
+  prior.conversation[0].body = h.edits[0].body;
+  const retry = harness({...opts, prior:{...prior, inline:[h.inline[0].body]}});
+  expect(await review(retry.ctx({}), retry.exec)).toMatchObject({published:0, findings:0});
+  expect(retry.ghCalls.some(c => c.includes('--method'))).toBe(false);
+  prior.conversation.push({id:23, login:'author', body:'@whatever-thinking-ai'});
+  const moved = harness({...opts, liveHead:'a'.repeat(40)});
+  expect(await review(moved.ctx({}), moved.exec)).toMatchObject({published:0});
+  expect(moved.reports.at(-1)?.outcome).toBe('unstable');
+  expect(moved.ghCalls.some(c => c.includes('--method'))).toBe(false);
 });
 
 test('다른 컴포넌트·전체 테스트가 통과해도 누락된 컴포넌트와 생성 불가 프로브는 미검증으로 남기며 반복하지 않는다', async () => {
@@ -179,7 +318,7 @@ test('다른 컴포넌트·전체 테스트가 통과해도 누락된 컴포넌�
   expect(h.posts).toEqual([]);
   expect(await review(ctx, h.exec)).toMatchObject({reviewed:0, skipped:1});
   const mention: Exec = async (exe, args, input) => args[2]?.endsWith('issues/7/comments?per_page=100')
-    ? JSON.stringify({id:42, login:'author', body:'@whatever-thinking-ai'}) : h.exec(exe, args, input);
+    ? JSON.stringify({id:42, login:'author', type:'User', body:'@whatever-thinking-ai'}) : h.exec(exe, args, input);
   expect(await review(ctx, mention)).toMatchObject({reviewed:1, published:1, findings:0});
   expect(h.conversation[0]).toContain('`Hint` · 미검증');
   expect(h.conversation[0]).toContain('`Chip` · 통과 (참고: head 통과)');
@@ -250,8 +389,8 @@ test('라인이 없는 지적만 개별 PR 대화 코멘트로 게시한다', as
   expect(h.posts[0]?.comments.map(c => c.path)).toEqual(['src/components/Button/Button.tsx']);
   expect(h.conversation).toHaveLength(1);
   expect(h.conversation[0]).toContain('변경 문서의 로컬 링크 검사');
-  expect(h.conversation[0]).toContain('[P2]');
-  expect(h.posts[0]?.body).toContain('[P2]');
+  expect(h.conversation[0]).toContain('alt="P2"');
+  expect(h.posts[0]?.body).toContain('alt="P2"');
   expect(h.conversation[0]).toContain('👎');
   const marker = h.conversation[0]!.slice(h.conversation[0]!.lastIndexOf('<!--'));
   expect(h.posts[0]?.body).not.toContain(marker);
@@ -331,7 +470,7 @@ test('다른 계정은 게시하지 않고 새 대화 멘션만 같은 head를 �
     {id:4,login:'author',body:'@SimYunSup 리뷰'},
   ];
   const exec:Exec=async(exe,args,input)=>args[2]?.endsWith('issues/7/comments?per_page=100')
-    ? messages.map(m=>JSON.stringify(m)).join('\n') : h.exec(exe,args,input);
+    ? messages.map(m=>JSON.stringify({...m, type:'User'})).join('\n') : h.exec(exe,args,input);
   await review(h.ctx(state),exec);
   expect(h.conversation).toEqual([]);
   messages.push({id:5,login:'SimYunSup',body:'@Whatever-Thinking-AI 리뷰'});
@@ -343,6 +482,8 @@ test('다른 계정은 게시하지 않고 새 대화 멘션만 같은 head를 �
   expect(await review(h.ctx({}),exec)).toMatchObject({published:0});
   messages.push({id:7,login:'author',body:'@whatever-thinking-ai'});
   expect(await review(h.ctx(state),exec)).toMatchObject({reviewed:1,published:1});
+  expect(h.edits).toMatchObject([{method:'PATCH', path:'repos/DaleStudy/daleui/issues/comments/6'}]);
+  expect(h.conversation).toHaveLength(1);
 });
 
 test('변경 파일로 PR 유형을 여러 개 분류한다', () => {

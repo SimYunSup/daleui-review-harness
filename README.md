@@ -1,8 +1,56 @@
+<div align="center">
+
+<a href="#switch"><img src="docs/cover.svg" width="100%" alt="DaleUI 리뷰 하네스 · 꺼진 Switch의 폼 제출 값이 on인 이유를 추적합니다." /></a>
+
 # DaleUI 리뷰 하네스
 
-[DaleUI](https://github.com/DaleStudy/daleui)의 컴포넌트 동작과 스킬 문서를 평가하고, [문서 사이트](https://github.com/DaleStudy/daleui.com)의 PR에서 한국어 교정이 필요한 대목을 찾습니다.
+**컴포넌트가 실제로 어떻게 동작하는지 확인하고, 사용 설명이 그 동작과 맞는지 검토합니다.**
 
-## 다른 AI에서 Agent Skills 사용
+[코드 저장소](https://github.com/DaleStudy/daleui)　·　[문서 사이트](https://www.daleui.com/)　·　[리뷰 피드백](https://github.com/DaleStudy/daleui/issues/1420)
+
+[Switch 사례](#switch)　/　[리뷰 과정](#workflow)　/　[리뷰 받기](#authors)　/　[스킬 설치](#skills)　/　[서비스 실행](#quickstart)
+
+</div>
+
+<a id="switch" name="switch"></a>
+## 꺼진 스위치가 폼에는 켜진 값으로 들어간 이유
+
+[Switch 구현 PR #1375](https://github.com/DaleStudy/daleui/pull/1375)에서 부모가 `checked={false}`를 유지한 채 알림 레이블을 클릭했습니다. 화면은 계속 꺼져 있었지만, 제출할 데이터를 읽어 보니 `notifications=on`이 들어 있었습니다.
+
+| 클릭 후 확인한 곳 | 기대한 동작 | 문제가 있던 버전 |
+| --- | --- | --- |
+| 부모가 넘긴 `checked` | `false` | `false` |
+| 화면의 스위치 | 꺼짐 | 꺼짐 |
+| `FormData`의 `notifications` | 항목 없음 | **`on`** |
+
+화면만 비교하면 놓치는 차이입니다. 같은 조작을 Ark UI, Zag, 네이티브 체크박스에서 반복해 원인을 좁혔습니다. [상위 라이브러리의 수정](https://github.com/chakra-ui/ark/pull/4403#issuecomment-7595213561)이 포함된 Ark UI `5.40.3`을 PR에 적용한 뒤 [Chromium에서 제출과 초기화를 다시 확인했습니다](https://github.com/DaleStudy/daleui/pull/1375#discussion_r4897722205).
+
+[두 버전 비교하기](#upstream) · [키보드로 직접 탐색하기](#switch-probe) · [탐색 결과 뷰어](report.html)
+
+<a id="workflow" name="workflow"></a>
+## PR에서 무엇을 확인하나요?
+
+![코드는 실패를 재현하고 문서는 고정 버전의 구현과 비교합니다. 기존 논의와 반례를 검토한 뒤 새 지적만 게시합니다.](docs/workflow.svg)
+
+[코드 PR](#code-review)에서는 공개 동작이 바뀌었는지, [문서 PR](#docs-review)에서는 독자가 잘못된 사용법을 배울 수 있는지 봅니다. 예를 들어 `required`가 필수 표시만 하는지, 브라우저가 빈 값 제출까지 막는지는 서로 다른 질문입니다. 문서가 사용하는 버전을 확인할 수 없다면 **구현 미확인**으로 남깁니다.
+
+<a id="authors" name="authors"></a>
+## 리뷰를 받았다면
+
+| 등급 | 코드 PR | 문서 PR |
+| --- | --- | --- |
+| ![P1](https://img.shields.io/badge/P1-orange?style=flat) | 공개 동작 또는 패키지 계약 위반 | 구현·명세와 어긋나는 설명 |
+| ![P2](https://img.shields.io/badge/P2-yellow?style=flat) | 잘못된 문서 링크 | 동작이나 사용법을 오해할 수 있는 설명 |
+| ![P3](https://img.shields.io/badge/P3-blue?style=flat) | — | 종합 리뷰에 모아 둔 선택적 문체·어휘 제안 |
+
+- **수정했다면** “수정했습니다”라는 답글 대신 **Resolve conversation**을 누르세요. 스레드를 닫았다고 검사를 통과한 것으로 간주하지는 않습니다.
+- **원문을 유지한다면** 그 이유를 스레드에 남겨 주세요. 재검토할 때 이전 논의를 참고합니다.
+- **다시 확인하려면** PR 대화에 `@whatever-thinking-ai 리뷰`만 새 댓글로 남기세요. 문서 PR은 협업자 요청이 있을 때만 다시 검토합니다. 커밋을 추가하거나 줄 댓글에 답하는 것만으로는 문서 리뷰를 다시 시작하지 않습니다.
+
+봇은 첫 종합 리뷰에서 이전 지적의 처리 상태를 갱신합니다. 승인과 병합 결정은 사람이 합니다. [팀에서 결정할 문제라면 → ADR 후보 기준](#adr)
+
+<a id="skills" name="skills"></a>
+## 내 프로젝트에 리뷰 스킬 설치하기
 
 MCP 서버나 하네스 서비스 없이 필요한 스킬만 설치할 수 있습니다. 저장소 루트에서 Bun 1.3.14 이상으로 실행합니다. 첫 인자는 **대상 프로젝트**에서 AI가 스킬을 찾는 디렉터리입니다.
 
@@ -26,7 +74,10 @@ bun run skills:install ../my-project/.claude/skills daleui-docs-review daleui-re
 
 Bun 없이 지침만 사용하려면 `skills/` 아래 원하는 폴더를 통째로 복사합니다. 이 경우 검토는 수동이며 계약 조회·교정 검증·자료 검색 스크립트는 제공되지 않습니다. 아래 서비스 설치는 자동 PR 검토를 운영할 때만 필요합니다.
 
-## 동작 방식
+<a id="operations" name="operations"></a>
+## 하네스가 근거를 모으는 방법
+
+[컴포넌트 탐색](#explore) · [코드 검증](#code-review) · [문서 교정](#docs-review) · [스킬 평가](#eval) · [Docker 격리](#sandbox)
 
 [짝 프로젝트인 화면결](https://github.com/SimYunSup/hwamyeon-gyeol)은 화면에서 반복되는 구성을 찾고, 이 하네스는 구현과 한국어 문서를 검토합니다. 두 프로젝트 모두 **관찰 → 후보 제안 → 사람의 판단 → 회귀 사례로 검증** 순서로 개선합니다. 예를 들어 링크처럼 보이는 버튼은 화면결에서 분리 기준을 정하고, 여기서는 실제 이동·키보드 동작과 설명이 맞는지 확인합니다. 화면 관찰을 곧바로 API 계약으로 간주하지 않으며 두 도구는 독립적으로 실행됩니다.
 
@@ -34,11 +85,15 @@ Bun 없이 지침만 사용하려면 `skills/` 아래 원하는 폴더를 통째
 
 ![PR 모드별 작업과 대기 주기, PR 모드와 독립적으로 기본 활성화되는 24시간 스킬 회귀 평가](docs/scheduling.svg)
 
+<a id="explore" name="explore"></a>
 ### 01. 컴포넌트 탐색
 
 ![DaleUI 커밋 고정부터 테스트 생성·실패 재현·증거 저장까지](docs/exploration.svg)
 
-#### 자율 브라우저 탐색 (수동, 참고 전용)
+탐색에서 찾은 실패는 검토할 후보입니다. PR에 곧바로 게시하지 않습니다. 직접 살펴보려면 아래 두 방법 중 하나를 선택하세요.
+
+<details>
+<summary>스토리에서 새 조작 경로 찾기 · 브라우저와 입력 방식 비교</summary>
 
 `bun run explore:browser`는 `DALEUI_REPO`(기본 `../daleui`)에서 커밋을 읽고 `src/components/<이름>/<이름>.stories.tsx`가 있는 컴포넌트를 고릅니다. 대상 작업 트리에 파일을 만들거나 수정하지 않습니다. Docker에서 실제 스토리를 렌더링한 뒤 화면마다 새로 발견한 조작 중 하나를 고릅니다. 기존 서비스의 Vitest 생성·PR 검토와 독립적이며 결과를 자동 게시하거나 `cases/`에 등록하지 않습니다.
 
@@ -62,7 +117,10 @@ bun run explore:browser --all --mode robot
 - `.harness/browser/<컴포넌트>/<실행>/report.json`을 `report.html`에서 엽니다. `DALEUI_STATE_DIR`로 저장 위치를 지정할 수 있습니다. 스크린샷과 DOM·접근성 스냅샷에는 스토리의 실제 내용이 담기므로 공개하기 전에 검토하세요. 같은 컴포넌트의 최근 30회 이력을 참고하며, 다른 경로에서 문제가 안 보였다는 이유만으로 해결로 판정하지 않습니다.
 - 새 세션에서도 상태와 문제 목록이 일치한 경로만 Playwright 테스트(`*.spec.mjs`)로 내보냅니다. `bun run explore:browser --replay <파일>`로 기록한 커밋을, `--ref <비교 커밋>`을 덧붙여 다른 커밋을 검사합니다. 파일의 경로 데이터만 읽고 하니스의 브라우저 코드로 다시 구성해 격리 환경에서 실행합니다. 기존 결함이 남아 있거나 정상 경로의 상태가 달라지면 실패합니다. 자동 재현이 달라지거나 환경 오류가 난 경로는 통과로 처리하지 않습니다.
 
-#### Switch 목표 탐색 (수동, Chromium)
+</details>
+
+<a id="switch-probe" name="switch-probe"></a>
+#### Switch를 키보드로 검증하기
 
 `bun run explore:switch [git-ref]`는 `DALEUI_REPO`에서 지정한 커밋(기본 `HEAD`)의 실제 `Switch`와 Panda 스타일을 사용합니다. 작업 트리 대신 Git 스냅샷을 Docker에서 열고, 고정된 `bun.lock`으로 설치할 때만 네트워크를 허용합니다. Switch가 아직 기본 브랜치에 없다면 [구현 PR #1375](https://github.com/DaleStudy/daleui/pull/1375)의 커밋처럼 `src/components/Switch/Switch.tsx`와 공개 명세가 있는 버전을 지정하세요.
 
@@ -81,6 +139,7 @@ bun run explore:switch FETCH_HEAD
 
 이 결과는 **참고 전용**(`basis: reference`)입니다. 자동 검사, `cases/`, PR 게시와 연결되지 않습니다. GitHub Actions의 수동 **Exploration report** 워크플로는 결과 파일 없이 뷰어만 GitHub Pages에 배포합니다.
 
+<a id="code-review" name="code-review"></a>
 ### 02. 코드 PR 검증
 
 ![변경 유형별 검사 선택, head와 base 비교, 중복 제거 및 게시 조건](docs/code-review.svg)
@@ -95,7 +154,8 @@ bun run explore:switch FETCH_HEAD
 
 게시 정책을 바꾸기 전에는 정상 PR과 실제 결함 PR의 고정 head/base를 게시 없이 재검증하고, 후보 누락·오탐과 모델 호출 수·실행 시간을 비교합니다. 동일한 게시 마커로 거를 수 있는 중복은 모델을 다시 호출하지 않습니다.
 
-#### 상위 라이브러리 원인 분리 (수동)
+<a id="upstream" name="upstream"></a>
+#### Switch 사례 재현하기 · 상위 라이브러리 비교
 
 1. PR head와 lockfile을 고정하고, 실제 브라우저에서 실패한 입력과 사용자 동작을 기록합니다.
 2. 동일 버전의 상위 컴포넌트만으로 같은 동작을 재현합니다. Ark UI에서도 실패하면 가능한 경우 Ark UI 없이 Zag 머신을 직접 연결해 비교합니다. 네이티브 입력 등 정상 대조군도 같은 조건에서 실행합니다. 상위 라이브러리만 실패해도 DaleUI에 별도 문제가 없는 것은 아닙니다.
@@ -109,21 +169,50 @@ bun run probe:upstream switch-controlled 5.39.3 5.40.3
 
 두 인자는 각각 재현 버전과 비교할 정확한 Ark UI 버전입니다. 명령은 각 버전이 사용하는 Zag 버전과 결과를 출력합니다. `mcr.microsoft.com/playwright:v1.57.0-noble` 이미지를 사용하며, 의존성 설치를 제외하고 네트워크 없이 실행합니다. 이 프로브는 서비스 자동 검사 및 PR 게시 후보에 포함되지 않습니다. [Zag의 Switch 수정](https://github.com/chakra-ui/zag/commit/ffeb30ac6d519197f42c54087ac34f7cb43feb27)
 
+<a id="docs-review" name="docs-review"></a>
 ### 03. 문서 PR 교정
 
-![한국어 본문 선별, 원문 대조, 교정안 저장과 평가](docs/docs-review.svg)
+![문서 PR의 패키지 버전을 확인해 소스 코드와 대조하고 반박 검증을 거쳐 게시하는 과정](docs/docs-review.svg)
 
-`comment` 모드에서는 `daleui.com`의 열린 문서 PR에 한국어 본문이 추가되면 **PR당 한 번만** 자동 리뷰합니다. 초안은 제외합니다. 원문을 한 곳으로 특정할 수 있는 추가 줄이나 줄 범위에만 교정 댓글을 답니다. 교정할 곳이 없으면 그 결과를 표시하며 승인이나 변경 요청은 하지 않습니다. 새 커밋을 올려도 자동으로 다시 검토하지 않습니다. 재검토하려면 저장소 소유자·멤버·협업자가 PR 대화에 `@whatever-thinking-ai`, `@whatever-thinking-ai 리뷰`, `@whatever-thinking-ai review` 중 하나만 새 댓글로 남겨 주세요.
+`daleui.com`의 열린 PR에서 Markdown·MDX에 추가된 한국어 본문만 검토합니다. 초안과 리뷰 봇이 작성한 PR은 제외합니다. 제목에 `[skip docs-review]`를 넣거나 `skip-docs-review` 라벨을 붙이면 검토를 일시 중지합니다. 제외 표시를 지우면 대기 중인 요청도 처리합니다.
 
+| 확인할 것 | 판단 근거 |
+| --- | --- |
+| 어느 버전의 구현인가요? | 문서 PR의 `bun.lock`과 npm 배포 정보, 릴리스 태그가 가리키는 커밋을 대조합니다. 잠금 파일이 없으면 정확한 버전만 허용합니다. |
+| 실제로 수정할 수 있나요? | 원문이 추가된 위치를 한 곳으로 특정할 수 있어야 합니다. 줄 전체가 일반 문장이면 GitHub에서 바로 적용할 수 있는 제안을 남깁니다. |
+| 같은 지적이 반복되지 않나요? | 최근 PR 대화, 리뷰 요약, 해당 파일의 이전 스레드와 답글을 참고합니다. 기존 원문과 교정문을 다시 지적하지 않으며, 논의 조회가 실패하면 게시를 보류합니다. |
+
+자동 게시는 **PR당 한 번**입니다. 이후에는 소유자·멤버·협업자가 PR 대화에 `@whatever-thinking-ai`, `@whatever-thinking-ai 리뷰`, `@whatever-thinking-ai review` 중 하나만 새 댓글로 남겨야 다시 검토합니다. 기존 지적의 상태 확인은 새 리뷰를 시작하지 않습니다.
+
+<a id="adr" name="adr"></a>
+#### 팀 피드백을 ADR로 남길 때
+
+ADR은 다음 사람이 같은 선택을 다시 할 때 **무엇을 택했고 왜 다른 방법을 택하지 않았는지** 알아야 하는 결정입니다. 댓글 수, 리액션 수, Resolve 여부는 합의의 근거가 아닙니다. 다음 세 질문에 모두 답할 수 있을 때만 후보로 제안합니다.
+
+1. **어디까지 영향을 주나요?** 여러 컴포넌트·저장소에 적용할 공통 정책이거나, 한 컴포넌트라도 공개 API·접근성·폼 제출·디자인 토큰처럼 소비자가 의존해 되돌릴 때 마이그레이션이 필요한 계약인가요?
+2. **무엇을 포기했나요?** 실제 대안이 둘 이상이고 선택에 따라 호환성, 사용성, 유지비 같은 결과가 달라지나요? 기존 규칙을 그대로 적용한 버그 수정은 제외합니다.
+3. **근거를 다시 확인할 수 있나요?** 원래 이슈나 사람의 리뷰·회의록 링크와 영향을 받는 컴포넌트나 예제를 제시할 수 있나요? 같은 봇의 반복 지적은 독립된 증거가 아닙니다.
+
+[팀 기여 가이드](https://github.com/DaleStudy/daleui/wiki/Contributing)에 맞춰 한 이슈에는 한 결정만 담습니다. 기존 ADR이나 논의가 있으면 그쪽에 연결합니다. 합의 전이면 대안과 미결 질문을 남기고, 팀 결정이 확인되면 **결정 한 문장 → 배경·영향 범위 → 대안과 채택 이유 → 비용·예외·재검토 조건 → 근거 링크** 순으로 ADR 초안을 제안합니다. 기존 결정을 바꾸는 경우에는 이전 기록을 연결하고 바뀐 전제를 명시합니다.
+
+예를 들어 [폼 검증 방식 결정](https://github.com/DaleStudy/daleui/issues/1320#issuecomment-7858917550)은 네이티브 검증과 직접 검증 중 무엇을 택하는지, 어떤 요구가 생기면 재검토할지를 남길 후보입니다. 공통 문서 도입문은 스타일 가이드, 단일 결함은 회귀 테스트, 봇의 중복 알림은 하네스 운영 정책으로 분리합니다.
+
+후보 선별은 수동 리뷰 스킬에서만 수행합니다. 봇은 팀 결정을 대신하거나 자동으로 커밋·PR 생성·규칙 적용을 하지 않습니다. ADR을 승인해도 자동 검사로 전환할지는 별도로 검토합니다.
+
+<a id="eval" name="eval"></a>
 ### 04. 스킬 회귀 평가
 
-최신 DaleUI 커밋을 고정한 뒤 한국어 사례 12개를 자료 없음, `llms.txt`, `SKILL.md` 조건에서 비교합니다. 컴포넌트와 prop을 규칙으로 채점하고 사례별 원응답과 판정을 저장합니다. 기본으로 하루 한 번 실행하며 PR에 게시하지 않습니다. [실행 방법과 결과 확인](#daleui-스킬-회귀-평가)
+최신 DaleUI 커밋을 고정한 뒤 한국어 사례 12개를 자료 없음, `llms.txt`, `SKILL.md` 조건에서 비교합니다. 컴포넌트와 prop을 규칙으로 채점하고 사례별 원응답과 판정을 저장합니다. 기본으로 하루 한 번 실행하며 PR에 게시하지 않습니다. [실행 방법과 결과 확인](#eval-run)
 
+<a id="sandbox" name="sandbox"></a>
 ### 05. 공통 Docker 검증
 
 ![커밋 스냅샷에서 링크·테스트·패키지 검사를 실행하는 격리 단계](docs/sandbox.svg)
 
-## 설치와 실행
+<a id="quickstart" name="quickstart"></a>
+## 서비스 실행하기
+
+개인 프로젝트에서 [스킬만 사용한다면](#skills) 여기서부터는 필요 없습니다. 직접 운영할 때는 먼저 `read` 모드로 실행해 [저장된 결과](#results)를 확인하세요.
 
 ### 1. 실행 환경 준비
 
@@ -133,7 +222,10 @@ bun run probe:upstream switch-controlled 5.39.3 5.40.3
 - 코드 PR의 같은 커밋을 다시 검사하려면 PR 대화에 `@whatever-thinking-ai` 또는 `@whatever-thinking-ai 리뷰`만 새 댓글로 남깁니다. 15분 간격으로 확인하며 여러 요청은 한 번으로 합칩니다. 자기 댓글, 봇, 인용문과 라인 답글은 호출하지 않습니다. 기존 지적은 중복 게시하지 않으며 재검토에서는 새 지적이 없어도 종합 결과를 남깁니다.
 - `omp`에 사용할 모델 제공자 인증을 설정합니다. 기본 모델에 접근할 수 없으면 `HARNESS_MODEL`을 접근 가능한 `omp` 모델 ID로 지정합니다.
 
-#### 다른 AI 도구에서 문서 리뷰 사용
+<details>
+<summary>다른 AI 도구에서 문서를 검토하거나 외부 모델 실행기 연결하기</summary>
+
+#### 문서 교정 CLI
 
 Bun만 있으면 다른 에이전트에서도 다음 두 명령을 호출할 수 있습니다. GitHub나 모델에 접속하지 않고 검토 기록도 변경하지 않습니다. 표준 입력과 출력은 JSON이며 오류는 표준 오류와 0이 아닌 종료 코드로 전달합니다.
 
@@ -149,6 +241,8 @@ echo '{"file":"Switch.mdx","patch":"+스위치를 켜 보세요.","suggestions":
 `HARNESS_AI_COMMAND`에 신뢰하는 실행 파일과 고정 인자를 JSON 배열로 설정합니다. 예: `export HARNESS_AI_COMMAND='["/opt/review/bin/ai","--stdin"]'`. 실행기는 임시 디렉터리에서 셸 없이 실행되며, 표준 입력으로 지침과 요청을 받고 표준 출력에 최종 답변만 써야 합니다. 진단은 표준 오류로 보냅니다. 모델은 실행기에서 지정하고 평가 기록용 `HARNESS_MODEL`도 같은 이름으로 맞춥니다. 실패 시 다른 모델로 재시도하지 않습니다.
 
 실행기는 서비스 환경을 상속합니다. PR 본문은 신뢰할 수 없으므로 **도구 실행, 저장소 접근, 세션 저장이 꺼진 실행기**만 연결하세요. 외부 실행기의 권한은 하네스가 강제하지 않습니다. 설정을 제거하면 기존 `omp` 실행 방식으로 돌아갑니다.
+
+</details>
 
 ### 2. 두 저장소 내려받기
 
@@ -190,6 +284,7 @@ bun src/service.ts
 | `HARNESS_MODEL` | `anthropic/claude-opus-5-5` | `omp`에서 사용할 모델 ID |
 | `DALEUI_SKILL_EVAL` | `1` | PR 모드와 독립적으로 하루 한 번 스킬 회귀 평가 자동 실행. `0`이면 끔 |
 
+<a id="results" name="results"></a>
 ### 4. 결과 확인
 
 상태 디렉터리에서 탐색 결과는 `explore.sqlite`, 코드 PR 검사 결과는 `review.sqlite`, 문서 교정안은 `docs/review.sqlite`의 `evidence` 테이블에 기록됩니다. 사용자 지정 `DALEUI_STATE_DIR`를 썼다면 문서 평가 명령에도 같은 값을 설정합니다.
@@ -206,6 +301,7 @@ Discord 탐색 알림은 테스트 출처, 재현 조건, 기대 동작, Vitest�
 
 문서 교정은 [humanizer-ko](https://github.com/rkttu/humanizer-ko)의 절차를 따릅니다. [토스 TDS Button](https://tossmini-docs.toss.im/tds-mobile/components/button)과 [KRDS 버튼](https://www.krds.go.kr/html/site/component/component_05_02.html)은 사용 예제와 동작 설명의 참고 자료입니다. [원티드 Montage의 Action area](https://montage.wanted.co.kr/docs/components/actions/action-area/web)는 수동 문서 리뷰에서 설명을 예제 가까이에 두는 사례로 참고했습니다. 외부 문서는 DaleUI의 API와 동작을 판단하는 근거로 쓰지 않습니다.
 
+<a id="eval-run" name="eval-run"></a>
 ## DaleUI 스킬 회귀 평가
 
 ```sh
@@ -222,7 +318,10 @@ bun run eval:skill HEAD explicit-radio-five
 
 서비스는 기본적으로 시작할 때와 이후 매시간 평가가 필요한지 확인합니다. 직전 자동 평가로부터 24시간이 지나면 최신 DaleUI `origin/HEAD`를 대상으로 전체 사례를 한 번 실행합니다(모델 호출 36회). 문서 변경이나 서비스 재시작이 있어도 같은 24시간 안에 다시 실행하지 않으며, 채점 실패나 모델 실행 오류는 결과를 남기고 다음 날 다시 평가합니다. 실패는 서비스 로그와 평가 파일에서 확인할 수 있으며 PR 게시나 병합에는 영향을 주지 않습니다. 끄려면 서비스 환경에 `DALEUI_SKILL_EVAL=0`을 설정합니다(systemd: `~/.config/daleui-harness.env`).
 
-## 설계에 참고한 하네스와 평가 사례
+## 참고 자료
+
+<details>
+<summary>설계에 참고한 하네스와 평가 사례</summary>
 
 | 참고 자료 | 참고한 부분 |
 | --- | --- |
@@ -242,3 +341,5 @@ bun run eval:skill HEAD explicit-radio-five
 ADR 후보를 선별할 때는 [Carbon RFC](https://github.com/carbon-design-system/rfcs#when-to-follow-this-process)의 중대한 변경 기준, [GOV.UK의 ADR 가이드](https://gds-way.digital.cabinet-office.gov.uk/standards/architecture-decisions.html)의 결정과 결과 기록 방식, [Equinor EDS의 ADR 운영 기준](https://github.com/equinor/design-system/blob/main/documentation/adr/0001-use-adr-for-architecture-decisions.md)을 참고했습니다. 이는 ADR 워크플로의 참고 자료이며 하네스의 자동 검사 규칙은 아닙니다.
 
 컴포넌트 탐색은 스타일이 포함된 디자인 시스템 [React Spectrum](https://github.com/adobe/react-spectrum), [Primer React](https://github.com/primer/react), [Material UI](https://github.com/mui/material-ui), [IBM Carbon](https://github.com/carbon-design-system/carbon), [Ant Design](https://github.com/ant-design/ant-design), [Mantine](https://github.com/mantinedev/mantine)의 테스트에서 사용자 동작과 접근성 사례를 참고합니다. Ant Design은 카드와 태그를, Mantine은 레이블 연결과 비밀번호 표시 전환을 보완합니다. [허용된 테스트 파일](src/explore.ts)만 등록된 브랜치의 커밋에 고정해 읽고, DaleUI의 공개 API에 맞춰 검증합니다. 외부 라이브러리의 스타일이나 API는 DaleUI의 요구 사항으로 간주하지 않습니다.
+
+</details>

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420" role="img" aria-labelledby="title desc">
+  <title id="title">DaleUI · 리뷰 하네스</title>
+  <desc id="desc">제어형 Switch의 알림 스위치는 꺼져 있지만 폼에 on이 담긴 사례. 부모의 값, 화면 표시, 제출 값을 따로 확인합니다.</desc>
+  <defs>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.3" fill="#c8d3e4"/></pattern>
+  </defs>
+  <rect width="1200" height="420" fill="#eff4fc"/>
+  <path d="M440 0h760v420H440z" fill="url(#dots)"/>
+  <g font-family="Pretendard,Apple SD Gothic Neo,Malgun Gothic,Noto Sans CJK KR,sans-serif" fill="#132d52">
+    <g transform="translate(53 51)" fill="none" stroke="#175ddb" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M11 2H2v36h9M31 2h9v36h-9M12 20l6 6 12-14"/>
+    </g>
+    <text x="113" y="79" font-size="20" font-weight="700" letter-spacing="3">REVIEW HARNESS</text>
+    <text x="45" y="216" font-size="103" font-weight="850" letter-spacing="-5">Dale<tspan fill="#175ddb">UI</tspan></text>
+    <g font-size="32" font-weight="700" letter-spacing="-1"><text x="53" y="298">화면에선 꺼졌는데,</text><text x="53" y="345">폼에는 왜 켜져 있을까?</text></g>
+    <rect x="482" y="69" width="329" height="295" rx="16" fill="#d6e2f6"/>
+    <rect x="474" y="61" width="329" height="295" rx="16" fill="white" stroke="#193a69" stroke-width="2"/>
+    <path d="M474 109h329" stroke="#c4d2e7" stroke-width="2"/>
+    <g fill="#849ab9"><circle cx="500" cy="85" r="5"/><circle cx="518" cy="85" r="5"/><circle cx="536" cy="85" r="5"/></g>
+    <text x="778" y="91" font-size="17" text-anchor="end" font-weight="700">Switch</text>
+    <rect x="501" y="137" width="191" height="39" rx="6" fill="#e9f1ff"/>
+    <text x="516" y="163" font-size="19" font-family="Consolas,monospace" fill="#144fb9">checked={false}</text>
+    <text x="503" y="232" font-size="24" font-weight="700">알림 받기</text>
+    <rect x="702" y="201" width="72" height="42" rx="21" fill="#657994"/><circle cx="723" cy="222" r="16" fill="white"/>
+    <rect x="502" y="277" width="272" height="52" rx="9" fill="#175ddb"/>
+    <text x="638" y="311" text-anchor="middle" font-size="21" font-weight="700" fill="white">저장</text>
+    <g fill="none" stroke-width="2.5" stroke-linecap="round">
+      <path d="M692 156h129Q842 156 842 135V92Q842 74 862 74h26M774 222h48Q842 222 842 203V192Q842 179 862 179h26" stroke="#356bc4"/>
+      <path d="M774 303h114" stroke="#c34a24"/>
+    </g>
+    <g fill="#356bc4"><circle cx="888" cy="74" r="5"/><circle cx="888" cy="179" r="5"/></g><circle cx="888" cy="303" r="5" fill="#c34a24"/>
+    <g font-size="19" font-weight="600" fill="#455d7e"><text x="907" y="65">부모가 유지한 값</text><text x="907" y="170">화면 표시</text><text x="907" y="275">폼 제출 값</text></g>
+    <g font-size="34" font-weight="800"><text x="907" y="105">false</text><text x="907" y="210">꺼짐</text><text x="907" y="315" fill="#ad3917">on</text></g>
+    <rect x="972" y="285" width="96" height="37" rx="18" fill="#ffddca"/><text x="1020" y="310" text-anchor="middle" font-size="18" font-weight="700" fill="#963112">불일치</text>
+    <text x="907" y="363" fill="#526987" font-size="19">기대: 항목 없음</text>
+  </g>
+</svg>

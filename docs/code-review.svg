@@ -35,23 +35,23 @@
     <text x="496" y="217">릴리스: 빌드·패키지 검사</text>
     <path class="edge" d="M450 238v22"/>
     <rect x="24" y="261" width="852" height="130"/>
-    <text x="42" y="286" class="label">Docker 검사 (§04) · head에서 같은 실패가 두 번 반복되면 판정</text>
+    <text x="42" y="286" class="label">Docker 검사 (§05) · head에서 같은 실패가 두 번 반복되면 판정</text>
     <text x="42" y="313">PR 테스트·기존 테스트·모델 생성 프로브 → 참고 결과로만 기록</text>
     <text x="42" y="337">하네스 등록 검사 → 기존 컴포넌트는 base 통과 확인</text>
     <text x="42" y="361">신규 컴포넌트의 등록 검사 → head에서 공개 동작 계약 확인</text>
     <text x="42" y="382" class="note">오류·불안정은 지적하지 않음 · Button의 디자인·스토리 근거는 따로 기록하고 시각 판정은 사람에게 남김</text>
     <path class="edge" d="M450 391v22"/>
     <rect x="24" y="414" width="852" height="45"/>
-    <text x="42" y="442" class="label">기존 리뷰·코멘트와 중복 제거 → 새 지적이 있고 comment 모드인가?</text>
+    <text x="42" y="442" class="label">기존 지적과 중복 제거 → 별도 검토에서 반례 확인 → 게시 모드인가?</text>
     <path class="edge" d="M450 459v14H230v22"/><path class="edge" d="M450 459v14h220v22"/>
     <rect x="24" y="496" width="412" height="82"/>
     <text x="42" y="521" class="label">아니요 · GitHub 쓰기 없음</text>
     <text x="42" y="545" class="note">read에서는 새 지적도 로컬에 기록</text>
-    <text x="42" y="566" class="note">검증이 불완전하면 다음 회차의 검토 대상으로 남김</text>
+    <text x="42" y="566" class="note">실행 오류·불안정은 한 번만 자동 재시도</text>
     <rect x="464" y="496" width="412" height="82"/>
     <text x="482" y="521" class="label">예 · PR이 열려 있고 head가 같을 때만 게시</text>
     <text x="482" y="545" class="note">라인 리뷰 우선 · 위치가 없거나 GitHub 422면 대화 코멘트</text>
-    <text x="482" y="566" class="note">독자는 코멘트의 👍 / 👎로 지적 평가</text>
+    <text x="482" y="566" class="note">첫 종합 리뷰에 수정·재발·미검증 상태 갱신</text>
     <path class="edge" d="M230 578v12h220v14"/><path class="edge" d="M670 578v12H450v14"/>
     <rect x="24" y="605" width="852" height="50" class="result"/>
     <text x="42" y="636" class="label">review.sqlite · PR별 head/base, 검사 결과, 지적, 게시 상태</text>

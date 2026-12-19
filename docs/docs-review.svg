@@ -28,11 +28,11 @@
     <text x="42" y="99" class="note">초안·리뷰 봇 작성 PR 제외 · 자동 게시는 PR당 한 번 · 협업자가 요청할 때만 재검토</text>
     <path class="edge" d="M450 114v22"/>
     <rect x="24" y="137" width="852" height="65"/>
-    <text x="42" y="163" class="label">humanizer-ko 기준으로 교정 → 응답의 원문을 실제 추가 줄과 대조</text>
-    <text x="42" y="187" class="note">본문만 교정하도록 요청 · 의미·수치·API는 유지 · 원문 / 교정문 / 이유를 제안별로 검증</text>
+    <text x="42" y="163" class="label">문서가 사용하는 버전 확인 → 구현과 대조 → 교정안 반박 검증</text>
+    <text x="42" y="187" class="note">bun.lock · npm 배포 정보 · 릴리스 태그 확인 / 버전을 모르면 문서 안의 근거만 사용</text>
     <path class="edge" d="M450 202v22"/>
     <rect x="24" y="225" width="852" height="75" class="result"/>
-    <text x="42" y="251" class="label">head가 그대로면 교정안 저장 · comment 모드에서 GitHub의 해당 줄에 댓글</text>
-    <text x="42" y="276" class="note">사람이 CLI에서 교정안을 검토하고 평가 · 평가는 docs/feedback.sqlite에 별도 저장</text>
+    <text x="42" y="251" class="label">게시 직전 커밋 확인 → P1·P2는 해당 줄에, P3는 종합 리뷰에</text>
+    <text x="42" y="276" class="note">재검토 시 이전 논의 참고 · 스레드 종료와 실제 반영을 구분해 첫 리뷰 갱신</text>
   </g>
 </svg>

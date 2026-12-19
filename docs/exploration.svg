@@ -34,7 +34,7 @@
     <text x="482" y="185" class="note">커밋·파일·라이선스를 확인하고 DaleUI API에 맞게 변환</text>
     <path class="edge" d="M230 200v12h220v14"/><path class="edge" d="M670 200v12H450v14"/>
     <rect x="24" y="227" width="852" height="61"/>
-    <text x="42" y="251" class="label">중복·정적 검사·실행 예산 확인 → Docker에서 후보 하나씩 실행 (§04)</text>
+    <text x="42" y="251" class="label">중복·정적 검사·실행 예산 확인 → Docker에서 후보 하나씩 실행 (§05)</text>
     <text x="42" y="273" class="note">실패하면 같은 SHA에서 재실행 · 같은 실패가 반복되면 테스트 오류인지 모델로 분류</text>
     <path class="edge" d="M450 288v23"/>
     <rect x="24" y="312" width="852" height="64" class="result"/>
