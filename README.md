@@ -113,7 +113,7 @@ bun run probe:upstream switch-controlled 5.39.3 5.40.3
 
 ![한국어 본문 선별, 원문 대조, 교정안 저장과 평가](docs/docs-review.svg)
 
-`comment` 모드에서는 `daleui.com`의 열린 문서 PR에서 교정안의 원문이 확인된 추가 줄에 댓글을 달고, 여러 줄에 걸친 제안은 해당 줄 범위에 답니다. 줄을 한 곳으로 특정할 수 없는 제안은 게시하지 않습니다. 아직 줄 댓글을 남기지 않은 기존 PR도 검사합니다. 초안은 제외하고, 추가된 한국어 본문이 있는 커밋만 자동 게시합니다. 교정할 곳이 없으면 그 결과를 표시하며 승인이나 변경 요청은 하지 않습니다. 저장소 소유자·멤버·협업자가 PR 대화에 `@whatever-thinking-ai`, `@whatever-thinking-ai 리뷰`, `@whatever-thinking-ai review` 중 하나만 새 댓글로 남기면 같은 커밋도 다시 검토합니다.
+`comment` 모드에서는 `daleui.com`의 열린 문서 PR에 한국어 본문이 추가되면 **PR당 한 번만** 자동 리뷰합니다. 초안은 제외합니다. 원문을 한 곳으로 특정할 수 있는 추가 줄이나 줄 범위에만 교정 댓글을 답니다. 교정할 곳이 없으면 그 결과를 표시하며 승인이나 변경 요청은 하지 않습니다. 새 커밋을 올려도 자동으로 다시 검토하지 않습니다. 재검토하려면 저장소 소유자·멤버·협업자가 PR 대화에 `@whatever-thinking-ai`, `@whatever-thinking-ai 리뷰`, `@whatever-thinking-ai review` 중 하나만 새 댓글로 남겨 주세요.
 
 ### 04. 스킬 회귀 평가
 

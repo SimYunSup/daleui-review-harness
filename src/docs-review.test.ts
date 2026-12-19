@@ -166,6 +166,43 @@ test('backfills reviewed heads, deduplicates after a lost receipt, and reruns on
   expect(reviews).toHaveLength(2);
 });
 
+test('새 커밋과 상태 유실 후에도 문서 자동 리뷰는 PR당 한 번이며 새 요청만 재검토한다',async()=>{
+  const reviewer='whatever-thinking-ai';
+  const reviews:{commit_id:string;body:string;user:{login:string}}[]=[];
+  let head='code', requested=false, edits=0;
+  const query=async(args:string[],input?:string)=>{
+    if(args[1]==='list')return JSON.stringify([{number:7,headRefOid:head,author:{login:'editor'}}]);
+    if(args[1]==='view')return head;
+    if(args[1]==='user')return reviewer;
+    if(args.includes('POST')){
+      reviews.push({...JSON.parse(input!),user:{login:reviewer}});
+      return '1';
+    }
+    const path=args.at(-1)!;
+    if(path.includes('/reviews?'))return JSON.stringify([reviews]);
+    if(path.includes('/comments?'))return JSON.stringify([requested ? [
+      {id:9,body:`@${reviewer}`,author_association:'MEMBER',user:{login:'editor',type:'User'}}
+    ] : []]);
+    return JSON.stringify([[{filename:head==='code'?'app.ts':'guide.md',patch:'+문서 본문입니다.'}]]);
+  };
+  const scan=(state:Record<string,unknown>)=>reviewDocs({state,publish:true,report:()=>{}},query,async()=>{edits++;return '[]';});
+  const state={};
+  await scan(state);
+  head='first';
+  await scan(state);
+  head='next';
+  await scan(state);
+  await scan({docsDeliveries:{7:{inlineHead:'first',request:0}}});
+  await scan({});
+  expect(edits).toBe(1);
+  requested=true;
+  await scan(state);
+  head='last';
+  await scan({});
+  expect(edits).toBe(2);
+  expect(reviews.map(r=>r.commit_id)).toEqual(['first','next']);
+});
+
 test('posts an empty-result review for Korean prose but not for code-only changes',async()=>{
   const sent:string[]=[];
   const query=async(args:string[],input?:string)=>{

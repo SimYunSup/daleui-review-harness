@@ -118,7 +118,8 @@ if (import.meta.main) {
 }
 
 type Pull = {number:number; headRefOid:string; author:{login:string}; isDraft:boolean};
-type Delivery = {inlineHead?:string; request:number};
+// Older states also set inlineHead for code-only changes, so it isn't proof of publication.
+type Delivery = {inlineHead?:string; published?:boolean; request:number};
 export type CachedReview = {pr:number; head:string; repo:string; published?:boolean; suggestions?:Suggestion[]};
 
 async function pages<T>(query:Gh,path:string):Promise<T[]> {
@@ -146,10 +147,8 @@ async function reconcileDelivery(query:Gh,pr:Pull,delivery:Delivery) {
     if (review.user?.login.toLowerCase() !== reviewer) continue;
     const receipt = receiptPattern.exec(review.body ?? '');
     if (!receipt) continue;
-    if (review.commit_id === pr.headRefOid) {
-      if (receipt[1]) delivery.inlineHead = pr.headRefOid;
-      else legacy = true;
-    }
+    if (!receipt[1] && review.commit_id === pr.headRefOid) legacy = true;
+    else delivery.published = true;
     delivery.request = Math.max(delivery.request,Number(receipt[2]));
   }
   return legacy;
@@ -216,9 +215,10 @@ export async function reviewDocs(ctx: StateContext & {publish?:boolean; cached?:
       const delivery = deliveries[pr.number] ??= {request:0};
       if (publish) {
         const latest = await latestRequest(query,pr.number,delivery.request);
-        if (delivery.inlineHead !== pr.headRefOid || latest > delivery.request) legacy = await reconcileDelivery(query,pr,delivery);
+        if ((!delivery.published && delivery.inlineHead !== pr.headRefOid) || latest > delivery.request)
+          legacy = await reconcileDelivery(query,pr,delivery);
         if (latest > delivery.request) requested = latest;
-        if (!requested && delivery.inlineHead === pr.headRefOid) continue;
+        if (!requested && (delivery.published || delivery.inlineHead === pr.headRefOid)) continue;
       }
       const cached = legacy && !requested ? ctx.cached?.().find(r=>
         r.repo === repo && r.pr === pr.number && r.head === pr.headRefOid && r.published)?.suggestions : undefined;
@@ -260,6 +260,7 @@ export async function reviewDocs(ctx: StateContext & {publish?:boolean; cached?:
       seen[pr.number] = current;
       if (publish) {
         delivery.inlineHead = current;
+        if (posted) delivery.published = true;
         if (requested) delivery.request = requested;
       }
     } catch (error) { ctx.report({repo,pr:pr.number,error:String(error)}); }
