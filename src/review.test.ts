@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {classify, parseNameStatus, review, type Exec} from './review';
 import {regressions as loadRegressions, type Regression} from './regressions';
 import {loadButtonDesignRecord} from './button-evidence';
@@ -145,6 +146,16 @@ function harness(opts: {
 }
 
 const approved: Regression[] = [{component:'Button', id:'Button/pressed.test.tsx', source:'test("승인된 동작", () => {});'}];
+
+test('PR과 브랜치가 갈라진 지점이 얕은 체크아웃 밖에 있어도 실제 공통 조상으로 검토한다', async () => {
+  const {repo, origin, base, head} = fixture();
+  git(origin, 'commit', '-q', '--allow-empty', '-m', 'base branch advances');
+  const shallow = join(dirname(repo), 'shallow');
+  git(origin, 'clone', '-q', '--depth', '1', pathToFileURL(origin).href, shallow);
+  const h = harness({repo:shallow, head, publish:false, decide:()=> 'pass'});
+  expect(await review(h.ctx({}), h.exec)).toMatchObject({reviewed:1, skipped:0, published:0});
+  expect(h.reports.at(-1)).toMatchObject({base, head});
+});
 
 test('재현 가능한 회귀는 COMMENT 리뷰 하나와 변경 라인 코멘트로 게시하고, 이전 리뷰와 중복되면 다시 게시하지 않는다', async () => {
   const {repo, base, head} = fixture();

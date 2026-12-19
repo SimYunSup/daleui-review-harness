@@ -122,7 +122,9 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
   const summary: ReviewSummary = {open: prs.length, reviewed: 0, skipped: prs.length - pending.length, findings: 0, published: 0, coverage: []};
   if (!pending.length) return summary;
   const bases = [...new Set(pending.map(pr => pr.baseRefName))];
-  await git(['fetch', '--no-tags', '--quiet', 'origin',
+  // A shallow boundary can hide the common ancestor even after both PR refs are fetched.
+  const shallow = await git(['rev-parse', '--is-shallow-repository']) === 'true';
+  await git(['fetch', '--no-tags', '--quiet', ...(shallow ? ['--unshallow'] : []), 'origin',
     ...pending.map(pr => `+refs/pull/${pr.number}/head:refs/harness/review/pr/${pr.number}`),
     ...bases.map(b => `+refs/heads/${b}:refs/harness/review/base/${b}`)]);
 
