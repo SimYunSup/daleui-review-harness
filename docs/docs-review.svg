@@ -1,38 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="331" viewBox="0 0 900 331" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="286" viewBox="0 0 1000 286" role="img" aria-labelledby="title desc">
   <title id="title">문서 PR 교정</title>
-  <desc id="desc">추가된 한국어 본문의 교정안을 원문과 대조하고, 게시 모드면 GitHub PR 리뷰를 남긴다.</desc>
-  <style>
-    :root { color-scheme: light dark }
-    text { font: 16px system-ui, sans-serif; fill: var(--fg, currentColor) }
-    .title { font-size: 30px; font-weight: 750 }
-    .section { font-size: 23px; font-weight: 700 }
-    .label { font-weight: 700 }
-    .note { font-size: 15px; fill: var(--muted, currentColor) }
-    .center { text-anchor: middle }
-    rect { rx: 9; fill: none; stroke: var(--border, currentColor); stroke-opacity: .35 }
-    .result { stroke: var(--accent, currentColor); stroke-opacity: .7; stroke-width: 1.5 }
-    .edge { fill: none; stroke: var(--muted, currentColor); stroke-width: 1.5; marker-end: url(#arrow) }
-    .rule { stroke: var(--border, currentColor); stroke-opacity: .35 }
-  </style>
-  <defs>
-    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M1 1l6 3-6 3" fill="none" stroke="var(--muted, currentColor)" stroke-width="1.2"/>
-    </marker>
-  </defs>
-
-  <g transform="translate(0 16)">
-    <path class="rule" d="M24 0h852"/>
-    <text x="24" y="34" class="section">03 · 문서 PR 교정</text>
-    <rect x="24" y="49" width="852" height="65"/>
-    <text x="42" y="75" class="label">daleui.com의 열린 PR → 추가된 한국어가 있는 Markdown·MDX diff</text>
-    <text x="42" y="99" class="note">초안·리뷰 봇 작성 PR 제외 · 자동 게시는 PR당 한 번 · 협업자가 요청할 때만 재검토</text>
-    <path class="edge" d="M450 114v22"/>
-    <rect x="24" y="137" width="852" height="65"/>
-    <text x="42" y="163" class="label">문서가 사용하는 버전 확인 → 구현과 대조 → 교정안 반박 검증</text>
-    <text x="42" y="187" class="note">bun.lock · npm 배포 정보 · 릴리스 태그 확인 / 버전을 모르면 문서 안의 근거만 사용</text>
-    <path class="edge" d="M450 202v22"/>
-    <rect x="24" y="225" width="852" height="75" class="result"/>
-    <text x="42" y="251" class="label">게시 직전 커밋 확인 → P1·P2는 해당 줄에, P3는 종합 리뷰에</text>
-    <text x="42" y="276" class="note">재검토 시 이전 논의 참고 · 스레드 종료와 실제 반영을 구분해 첫 리뷰 갱신</text>
+  <desc id="desc">사용 중인 패키지 → 구현과 본문 비교 → 이전 논의 확인. 기술 오류와 오해 소지는 해당 줄에, 문체 제안은 첫 요약에 모읍니다.</desc>
+  <rect width="1000" height="286" rx="18" fill="#f2f6fc"/>
+  <g font-family="Pretendard,Apple SD Gothic Neo,Malgun Gothic,Noto Sans CJK KR,sans-serif" fill="#132d52">
+    <g transform="translate(22 22)">
+      <rect width="296" height="164" rx="12" fill="white" stroke="#86aae6" stroke-width="1.6"/>
+      <text x="20" y="33" font-size="17" fill="#1759c2" font-weight="700">버전 고정</text>
+      <text x="20" y="75" font-size="24" font-weight="750">사용 중인 패키지</text>
+      <g font-size="18" fill="#354f73"><text x="20" y="112">잠금 파일과 npm 배포 정보,</text><text x="20" y="139">릴리스 태그를 대조</text></g>
+    </g>
+    <g transform="translate(352 22)">
+      <rect width="296" height="164" rx="12" fill="white" stroke="#86aae6" stroke-width="1.6"/>
+      <text x="20" y="33" font-size="17" fill="#1759c2" font-weight="700">설명 검증</text>
+      <text x="20" y="75" font-size="24" font-weight="750">구현과 본문 비교</text>
+      <g font-size="18" fill="#354f73"><text x="20" y="112">추가된 한국어 문장에서</text><text x="20" y="139">동작·조건·예외를 확인</text></g>
+    </g>
+    <g transform="translate(682 22)">
+      <rect width="296" height="164" rx="12" fill="white" stroke="#79baae" stroke-width="1.6"/>
+      <text x="20" y="33" font-size="17" fill="#006857" font-weight="700">재검토</text>
+      <text x="20" y="75" font-size="24" font-weight="750">이전 논의 확인</text>
+      <g font-size="18" fill="#354f73"><text x="20" y="112">답글과 해결 여부를 읽고</text><text x="20" y="139">이미 검토한 표현은 제외</text></g>
+    </g>
+    <path d="M325 104h19m-7-7 7 7-7 7m318-7h19m-7-7 7 7-7 7" stroke="#5278ab" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+    <rect x="22" y="202" width="956" height="62" rx="12" fill="#17365f"/>
+    <text x="42" y="241" fill="white" font-size="20" font-weight="700">리뷰 게시</text>
+    <text x="175" y="241" fill="#e2eeff" font-size="18">기술 오류와 오해 소지는 해당 줄에, 문체 제안은 첫 요약에 모읍니다.</text>
   </g>
 </svg>

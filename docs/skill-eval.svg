@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="286" viewBox="0 0 1000 286" role="img" aria-labelledby="title desc">
+  <title id="title">스킬 회귀 평가</title>
+  <desc id="desc">자료 없음 · llms.txt · SKILL.md. 한국어 요청 12개 × 세 조건에서 컴포넌트와 prop 선택을 비교합니다.</desc>
+  <rect width="1000" height="286" rx="18" fill="#f2f6fc"/>
+  <g font-family="Pretendard,Apple SD Gothic Neo,Malgun Gothic,Noto Sans CJK KR,sans-serif" fill="#132d52">
+    <g transform="translate(22 22)">
+      <rect width="296" height="164" rx="12" fill="white" stroke="#86aae6" stroke-width="1.6"/>
+      <text x="20" y="33" font-size="17" fill="#1759c2" font-weight="700">비교군 A</text>
+      <text x="20" y="75" font-size="24" font-weight="750">자료 없음</text>
+      <g font-size="18" fill="#354f73"><text x="20" y="112">모델이 별도 안내 없이</text><text x="20" y="139">어떤 부품을 고르는지 확인</text></g>
+    </g>
+    <g transform="translate(352 22)">
+      <rect width="296" height="164" rx="12" fill="white" stroke="#86aae6" stroke-width="1.6"/>
+      <text x="20" y="33" font-size="17" fill="#1759c2" font-weight="700">비교군 B</text>
+      <text x="20" y="75" font-size="24" font-weight="750">llms.txt</text>
+      <g font-size="18" fill="#354f73"><text x="20" y="112">같은 질문에 프로젝트의</text><text x="20" y="139">참고 문서만 제공</text></g>
+    </g>
+    <g transform="translate(682 22)">
+      <rect width="296" height="164" rx="12" fill="white" stroke="#79baae" stroke-width="1.6"/>
+      <text x="20" y="33" font-size="17" fill="#006857" font-weight="700">비교군 C</text>
+      <text x="20" y="75" font-size="24" font-weight="750">SKILL.md</text>
+      <g font-size="18" fill="#354f73"><text x="20" y="112">같은 질문에 사용 지침을</text><text x="20" y="139">담은 스킬만 제공</text></g>
+    </g>
+    <rect x="22" y="202" width="956" height="62" rx="12" fill="#17365f"/>
+    <text x="42" y="241" fill="white" font-size="20" font-weight="700">채점 기준</text>
+    <text x="175" y="241" fill="#e2eeff" font-size="18">한국어 요청 12개 × 세 조건에서 컴포넌트와 prop 선택을 비교합니다.</text>
+  </g>
+</svg>

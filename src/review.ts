@@ -78,8 +78,14 @@ const REF = /^(?!-)(?!.*\.\.)[\w./-]+$/;
 export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promise<ReviewSummary> {
   const git = (args: string[]) => exec('git', ['-C', ctx.repo, '-c', 'core.quotePath=false', ...args]);
   const gh = (args: string[], input?: string) => exec('gh', args, input);
-  const store = ctx.state as {prs?: Record<string, PrState>};
+  const store = ctx.state as {prs?: Record<string, PrState>; reviewedPRs?: Record<string,number>};
   const saved = (store.prs ??= {});
+  // PR numbers never change. Keep the last answered request even for clean reviews
+  // without a GitHub summary, including across draft, reopen and read-only scans.
+  const completed = (store.reviewedPRs ??= {});
+  for (const [number,pr] of Object.entries(saved)) {
+    if (pr.publish && !pr.retry) completed[number] ??= pr.mention ?? 0;
+  }
   const evidenceKey = createHash('sha256').update(JSON.stringify(ctx.buttonDesign ?? null)).digest('hex');
   const prs = (JSON.parse(await gh(['pr', 'list', '--repo', REPO, '--state', 'open', '--limit', '200', '--json',
     'number,title,body,url,headRefOid,baseRefName,isDraft,closingIssuesReferences'])) as PullRequest[])
@@ -93,18 +99,24 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
   }
   for (const pr of prs) {
     const prev = saved[pr.number];
-    const changed = prev?.retry || prev?.head !== pr.headRefOid || (!prev.publish && ctx.publish) ||
-      (prev.evidenceKey !== null && prev.evidenceKey !== evidenceKey);
     if (ctx.publish) {
       try {
-        const discussion = await readDiscussion(gh, pr.number, prev?.mention ?? 0, changed);
+        // A pending retry belongs to the failed revision, never to the next push.
+        if (prev?.publish && prev.retry && prev.head !== pr.headRefOid) completed[pr.number] ??= prev.mention ?? 0;
+        const answered = completed[pr.number];
+        const discussion = await readDiscussion(gh, pr.number, answered ?? prev?.mention ?? 0, answered === undefined);
         if (!discussion) continue;
+        if (discussion.summary && !discussion.mention) {
+          completed[pr.number] = discussion.receipt;
+          continue;
+        }
         discussions.set(pr.number, discussion);
       } catch (error) {
         ctx.report({track:'review',pr:pr.number,outcome:'mention-error',error:String(error)});
         continue;
       }
-    } else if (!changed) continue;
+    } else if (prev?.head === pr.headRefOid && !prev.retry &&
+        (prev.evidenceKey === null || prev.evidenceKey === evidenceKey)) continue;
     pending.push(pr);
   }
   const summary: ReviewSummary = {open: prs.length, reviewed: 0, skipped: prs.length - pending.length, findings: 0, published: 0, coverage: []};
@@ -132,12 +144,7 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
       summary.coverage.push({pr: pr.number, ...result.coverage});
       const needsHuman = result.componentEvidence.length || result.checks.some(c => c.head === 'fail');
       let outcome = result.findings.length ? 'dry-run' : result.coverage.incomplete ? 'unverified' : needsHuman ? 'needs-human' : 'clean';
-      // On cold start, adopt the remote receipt and findings without rewriting
-      // an already reviewed head or posting summaries on unrelated clean PRs.
-      const prior = discussion?.summary?.comment.body;
-      const revisit = prior ? !!prev || (prior.includes('head `') && !prior.includes(`head \`${head.slice(0, 7)}\``))
-        : prev?.published?.length && prev.head !== head;
-      if (discussion && (result.findings.length || discussion.mention || revisit)) {
+      if (discussion && (result.findings.length || discussion.mention)) {
         const live = JSON.parse(await gh(['pr', 'view', String(pr.number), '--repo', REPO, '--json', 'headRefOid,state,isDraft'])) as {headRefOid: string; state: string; isDraft: boolean};
         if (live.headRefOid !== head || live.state !== 'OPEN' || live.isDraft) {
           ctx.report({track: 'review', pr: pr.number, head, base, ...result, outcome: 'unstable'});
@@ -148,9 +155,9 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
           outcome = 'published';
         }
       }
-      // A missing test or ambiguous target cannot improve by polling the same head.
-      // Give execution failures one scheduled retry; a new head or mention still runs.
-      const retry = result.checks.some(executionFailed) && !(prev?.head === head && prev.retry);
+      // Only an unfinished check without a published review can use its one retry.
+      const retry = outcome !== 'published' && result.checks.some(executionFailed) && !(prev?.head === head && prev.retry);
+      if (discussion && !retry) completed[pr.number] = discussion.receipt;
       const lifecycle = ctx.publish ? result.lifecycle : prev?.lifecycle;
       saved[pr.number] = {head, retry, publish: ctx.publish, lifecycle, published: lifecycle?.map(f => f.key) ?? prev?.published ?? [],
         evidenceKey:result.componentEvidence.length ? evidenceKey : null, mention:discussion?.receipt ?? prev?.mention};
@@ -551,7 +558,7 @@ function summaryReceipt(comment: Comment) {
   if (marker && Number.isSafeInteger(Number(marker[1]))) return Number(marker[1]);
 }
 
-async function readDiscussion(gh: Gh, number: number, previous: number, changed: boolean): Promise<Discussion | undefined> {
+async function readDiscussion(gh: Gh, number: number, previous: number, initial: boolean): Promise<Discussion | undefined> {
   const comments = await readComments(gh, `issues/${number}/comments`);
   let latest = 0, receipt = previous;
   let summary: Discussion['summary'];
@@ -567,10 +574,9 @@ async function readDiscussion(gh: Gh, number: number, previous: number, changed:
     // A standalone conversation command, never quoted code, review text or bot output.
     if (!ours(c) && c.type === 'User' && c.login && Number.isSafeInteger(c.id) && mentionPattern.test(c.body.trim())) latest = Math.max(latest, c.id);
   }
-  if (!changed && latest <= receipt) return;
+  if (!initial && latest <= receipt) return;
   const reviews = await readComments(gh, `pulls/${number}/reviews`);
   for (const c of reviews) collect(c, 'review');
-  if (!changed && latest <= receipt) return;
   return {comments, reviews, summary, receipt: Math.max(latest, receipt), mention: latest > receipt ? latest : undefined};
 }
 

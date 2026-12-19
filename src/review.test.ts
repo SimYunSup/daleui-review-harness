@@ -234,6 +234,7 @@ test('첫 리뷰 본문에서 검사 누락·불완전·수정·재발을 추적
   const initial = h.posts[0];
   let body = initial.body;
   git(origin, 'checkout', '-q', 'pr');
+  let requestId = 100;
   for (const stage of ['dismissed', 'missing', 'incomplete', 'changed-test', 'fixed', 'reintroduced']) {
     put(origin, {'src/components/Button/Button.tsx':`export const Button = () => "${stage}";\n`});
     git(origin, 'commit', '-qam', stage);
@@ -243,7 +244,8 @@ test('첫 리뷰 본문에서 검사 누락·불완전·수정·재발을 추적
       regressions:stage === 'missing' ? [] : stage === 'changed-test' ? [{...approved[0], source:'test("다른 계약", () => {});'}] : approved,
       prior:{
         reviews:[{id:51, body, created:'2026-01-01T08:00:00Z', state:stage === 'dismissed' ? 'DISMISSED' : 'COMMENTED'}],
-        conversation:[{login:'author', body, created:'2026-01-01T07:00:00Z'}, {id:99, body:initial.body}],
+        conversation:[{login:'author', body, created:'2026-01-01T07:00:00Z'}, {id:99, body:initial.body},
+          {login:'author',id:++requestId,body:'@whatever-thinking-ai 리뷰'}],
         inline:[{body:initial.comments[0].body, review:51, node:'button-thread'}],
       },
       threads:[{node:'button-thread', isResolved:true}],
@@ -368,11 +370,45 @@ test('연결 이슈마다 식별자가 일치하는 변경만 재현하고 모�
   ]});
 });
 
+test('지적 없이 끝난 PR도 새 커밋과 읽기 모드 전환으로 재리뷰하지 않고 새 요청만 처리한다', async()=>{
+  const {repo,origin,head}=fixture();
+  const state={};
+  const opts={repo,head,publish:true,decide:():Status=>'pass'};
+  const first=harness(opts);
+  expect(await review(first.ctx(state),first.exec)).toMatchObject({reviewed:1,published:0});
+  git(origin,'checkout','-q','pr');
+  put(origin,{'src/components/Button/Button.tsx':'export const Button = () => null;\n'});
+  git(origin,'commit','-qam','next');
+  const next=git(origin,'rev-parse','HEAD');
+  git(origin,'update-ref','refs/pull/7/head',next);
+  const later=harness({...opts,head:next});
+  expect(await review(later.ctx(state),later.exec)).toMatchObject({reviewed:0,published:0});
+  expect(later.calls).toHaveLength(0);
+  expect(await review({...later.ctx(state),publish:false},later.exec)).toMatchObject({reviewed:1});
+  expect(await review(later.ctx(state),later.exec)).toMatchObject({reviewed:0});
+  const requested=harness({...opts,head:next,prior:{conversation:[{id:25,login:'author',body:'@whatever-thinking-ai 리뷰'}]}});
+  expect(await review(requested.ctx(state),requested.exec)).toMatchObject({reviewed:1,published:1});
+  expect(await review(requested.ctx(state),requested.exec)).toMatchObject({reviewed:0,published:0});
+},30_000);
+
+test('로컬 상태가 없어도 이전 커밋의 봇 요약이 있으면 검사와 게시를 모두 생략한다',async()=>{
+  for (const kind of ['reviews','conversation']) {
+    const h=harness({repo:'unused',head:'b'.repeat(40),publish:true,decide:()=> 'fail',
+      prior:{[kind]:['head `aaaaaaa`\n<!-- daleui-harness:summary:0 -->']}});
+    expect(await review(h.ctx({}),h.exec)).toMatchObject({reviewed:0,published:0});
+    expect(h.calls).toHaveLength(0);
+    expect(h.ghCalls.some(c=>c.includes('--method'))).toBe(false);
+  }
+});
+
 test('실행이 계속 깨져도 같은 head는 한 번만 자동 재시도한다', async () => {
   const {repo, head} = fixture({'src/components/Chip/Chip.tsx':'export const Chip = () => 1;', 'src/components/Chip/Chip.test.tsx':'test("칩", () => {});'});
   const h = harness({repo, head, publish:true, decide:() => 'error'});
   const ctx = h.ctx({});
   expect(await review(ctx, h.exec)).toMatchObject({reviewed:1, coverage:[{incomplete:true, components:[{component:'Chip', status:'unverified', reason:'execution'}]}]});
+  const moved=harness({repo,head:'a'.repeat(40),publish:true,decide:()=> 'pass'});
+  expect(await review(moved.ctx(structuredClone(ctx.state)),moved.exec)).toMatchObject({reviewed:0,published:0,skipped:1});
+  expect(moved.reports).toEqual([]);
   expect(await review(ctx, h.exec)).toMatchObject({reviewed:1});
   expect(await review(ctx, h.exec)).toMatchObject({reviewed:0});
   expect(h.posts).toEqual([]);
@@ -516,7 +552,7 @@ test('스토리만 바뀌어도 작업 트리가 아닌 PR 커밋의 캔버스·
   expect(h.posts).toEqual([]);
 });
 
-test('인증된 디자인 기록의 버전·승인·PNG 무결성을 구분하고 같은 head의 새 승인을 반영한다', async () => {
+test('읽기 모드에서 인증된 디자인 기록의 버전·승인·PNG 무결성을 구분하고 같은 head의 새 승인을 반영한다', async () => {
   const {repo, origin, base, head} = fixture({'src/components/Button/Button.figma.ts':'// url=https://www.figma.com/design/mQ2ETYC6LXGOwVETov3CgO/Kit?node-id=4356-7145'});
   const path = join(dirname(origin), 'design.json');
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2WQAAAAASUVORK5CYII=', 'base64');
@@ -524,7 +560,7 @@ test('인증된 디자인 기록의 버전·승인·PNG 무결성을 구분하�
   const record = {source:'authenticated-figma-export', fileKey:'mQ2ETYC6LXGOwVETov3CgO', nodeId:'4356:7145', versionId:'123',
     packageVersion:'1.0.0', releaseCommit:base, png:'button.png', pngSha256:createHash('sha256').update(png).digest('hex')};
   const url = 'https://675790d317ba346348aa3490-testbuild.chromatic.com/';
-  const h = harness({repo, head, publish:true, decide:()=>'pass', commitStatus:{sha:head,statuses:[{context:'Storybook Publish',state:'success',target_url:url}]}});
+  const h = harness({repo, head, publish:false, decide:()=>'pass', commitStatus:{sha:head,statuses:[{context:'Storybook Publish',state:'success',target_url:url}]}});
   const state = {};
   for (const approvedBy of [undefined, 'fixture-maintainer']) {
     writeFileSync(path, JSON.stringify({...record, approvedBy}));
