@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {badges} from './review-badges';
-import {acceptRequests, completedRequest, pendingRerun, postCompletion, rerunMarker, reviewer, updateReview, type Gh, type Rerun, type SummaryRef} from './review-delivery';
+import {acceptRequests, codeCommand, completedRequest, isRequest, openPulls, pendingRerun, postCompletion, rerunMarker, reviewer, updateReview, type Gh, type Rerun, type SummaryRef} from './review-delivery';
 import {buttonEvidence} from './button-evidence';
 import {behaviorRules, type Observation} from './behavior';
 import type {ReviewContext, RunOptions, RunResult} from './types';
@@ -61,7 +61,6 @@ interface Publication {
 }
 interface CheckEvidence {report: CheckReport; scope: string; source?: string}
 const summaryMark = 'daleui-harness:summary:';
-const mentionPattern = new RegExp(String.raw`^@${reviewer}(?:\s+(?:다시\s*)?(?:리뷰|재검토|review)(?:해\s*주세요|해줘)?)?[.!]?\s*$`, 'i');
 export interface ReviewSummary {
   open: number; reviewed: number; skipped: number; findings: number; published: number;
   coverage: (Coverage & {pr: number})[];
@@ -89,10 +88,12 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
     if (pr.publish && !pr.retry) completed[number] ??= pr.mention ?? 0;
   }
   const evidenceKey = createHash('sha256').update(JSON.stringify(ctx.buttonDesign ?? null)).digest('hex');
-  const prs = (JSON.parse(await gh(['pr', 'list', '--repo', REPO, '--state', 'open', '--limit', '200', '--json',
-    'number,title,body,url,headRefOid,baseRefName,isDraft,closingIssuesReferences'])) as PullRequest[])
+  const prs = (await openPulls<PullRequest>(gh, REPO,
+    'number,title,body,url,headRefOid,baseRefName,isDraft,closingIssuesReferences', ctx.mentionedPr))
     .filter(pr => !pr.isDraft && REF.test(pr.baseRefName));
-  for (const key of Object.keys(saved)) if (!prs.some(pr => String(pr.number) === key)) delete saved[key];
+  if (ctx.mentionedPr === undefined) {
+    for (const key of Object.keys(saved)) if (!prs.some(pr => String(pr.number) === key)) delete saved[key];
+  }
   const pending: PullRequest[] = [];
   const discussions = new Map<number, Discussion>();
   if (ctx.publish && prs.length) {
@@ -118,6 +119,7 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
           completed[pr.number] = discussion.receipt;
           continue;
         }
+        if (ctx.mentionedPr !== undefined && !discussion.mention) continue;
         await acceptRequests(gh,REPO,pr.number,discussion.requests,discussion.answered,ctx.report);
         discussions.set(pr.number, discussion);
       } catch (error) {
@@ -331,7 +333,7 @@ async function decideFindings(ctx: ReviewContext, gh: Gh, number: number, checks
         }
         if (summaryReceipt(c) !== undefined || completedRequest(c.login,c.body)!==undefined) continue;
       }
-      if (c.body && !mentionPattern.test(c.body.trim())) context.push(c.body.slice(0, 2000));
+      if (c.body && !codeCommand.test(c.body.trim())) context.push(c.body.slice(0, 2000));
     }
     if (roots.size) await threadStates(gh, number, roots);
     comments = context.join('\n---\n').slice(0, 30_000);
@@ -586,7 +588,7 @@ async function readDiscussion(gh: Gh, number: number, previous: number, initial:
   for (const c of comments) {
     collect(c, 'conversation');
     // A standalone conversation command, never quoted code, review text or bot output.
-    if (!ours(c) && c.type === 'User' && c.login && Number.isSafeInteger(c.id) && c.id>previous && mentionPattern.test(c.body.trim())) {
+    if (Number.isSafeInteger(c.id) && c.id>previous && isRequest(REPO,c,c.body)) {
       requests.push(c.id);
       latest = Math.max(latest, c.id);
     }
@@ -675,7 +677,7 @@ async function publishReview(gh: Gh, number: number, head: string, base: string,
     ...(ordered.length ? [ordered.map(f=>`- ${badges[priority(f)]} ${f.title}${f.path ? ` · \`${f.path}:${f.line}\`` : ''}`).join('\n')] : []),
     ...(history.length ? [`#### 이전 지적 추적\n\n${history.join('\n')}`] : []),
     ...(ordered.length ? ['P1: 공개 동작·패키지 계약 위반 · P2: 문서 링크 오류', resolve] : []),
-    `재검토하려면 PR 대화에 \`@${reviewer} 리뷰\`만 새 댓글로 남겨 주세요. 15분마다 확인합니다.`,
+    `재검토하려면 PR 대화에 \`@${reviewer} 리뷰\`만 새 댓글로 남겨 주세요. 요청을 확인하면 댓글에 눈 모양 반응을 남깁니다.`,
     ...lifecycle.filter(item => item.scope).map(item => `<!-- daleui-harness:check:${item.key}:${item.scope}:${item.status} -->`),
     ...(rerun ? [rerunMarker(rerun)] : []),
     `<!-- ${summaryMark}${receipt} -->`,

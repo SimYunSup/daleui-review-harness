@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {badges} from './review-badges';
-import {acceptRequests,completedRequest,pendingRerun,postCompletion,rerunMarker,reviewer,updateReview,type Gh,type Rerun} from './review-delivery';
+import {acceptRequests,completedRequest,docsCommand,isRequest,openPulls,pendingRerun,postCompletion,rerunMarker,reviewer,updateReview,type Gh,type Rerun} from './review-delivery';
 import {implementationFor,type Implementation} from './docs-implementation';
 import {literal,statusStart,trackThreads,withStatus,type DocsThread,type ThreadStates} from './docs-lifecycle';
 import {command, plan} from './runtime';
@@ -30,7 +30,6 @@ const gh: Gh = async (args,input) => {
 };
 const skipLabel = 'skip-docs-review';
 const skipTitle = '[skip docs-review]';
-const requestPattern = /^@whatever-thinking-ai(?:[ \t]+(?:리뷰|review))?$/i;
 const receiptPattern = /<!-- daleui-harness:docs-review:(inline:)?(\d+) -->\s*$/;
 type Suggestion = {id:string; file:string; original:string; rewrite:string; reason:string; references?:Reference[];
   kind?:'technical'|'clarity'|'style'; evidence?:string; implementationUrl?:string};
@@ -275,16 +274,14 @@ async function latestRequest(query:Gh,pr:number,answered:number,general:string[]
   for (const {id,user,author_association:role,body} of comments) {
     const done=completedRequest(user?.login,body);
     if (done!==undefined) completed.add(done);
-    if (user?.type === 'User' && user.login.toLowerCase() !== reviewer &&
-        (role === 'OWNER' || role === 'MEMBER' || role === 'COLLABORATOR') &&
-        Number.isSafeInteger(id) && id>answered && requestPattern.test(body?.trim() ?? '')) {
+    if (Number.isSafeInteger(id) && id>answered && isRequest(repo,user,body,role)) {
       requests.push(id);
       latest=Math.max(latest,id);
     }
   }
   if (latest>answered) {
     for (const {user,body} of comments.slice(-12)) {
-      if (user?.type==='User' && user.login.toLowerCase()!==reviewer && body?.trim() && !requestPattern.test(body.trim()))
+      if (user?.type==='User' && user.login.toLowerCase()!==reviewer && body?.trim() && !docsCommand.test(body.trim()))
         general.push(body.slice(0,800));
     }
   }
@@ -382,7 +379,7 @@ function reviewBody(head:string,request:number,count:number,unplaced:number,hasP
 }
 
 type DocsContext = StateContext & {
-  publish?:boolean; cached?:()=>CachedReview[]; critic?:typeof plan; implementations?:typeof implementationFor;
+  publish?:boolean; mentionedPr?:number; cached?:()=>CachedReview[]; critic?:typeof plan; implementations?:typeof implementationFor;
 };
 
 async function currentHead(query:Gh,number:number) {
@@ -392,12 +389,12 @@ async function currentHead(query:Gh,number:number) {
 
 export async function reviewDocs(ctx:DocsContext, query: Gh = gh, edit = plan) {
   const {publish = false} = ctx;
-  const prs: Pull[] = JSON.parse(await query(['pr','list','--repo',repo,'--state','open','--limit','200','--json','number,headRefOid,author,isDraft,title,labels']));
+  const prs = await openPulls<Pull>(query,repo,'number,headRefOid,author,isDraft,title,labels',ctx.mentionedPr);
   const eligible = prs.filter(pr=>!pr.isDraft && pr.author.login.toLowerCase() !== reviewer &&
     !pr.title?.toLowerCase().includes(skipTitle) && !pr.labels?.some(l=>l.name.toLowerCase()===skipLabel));
   if (publish && eligible.length && (await query(['api','user','--jq','.login'])).toLowerCase() !== reviewer)
     throw Error(`문서 리뷰 게시 계정은 ${reviewer}여야 합니다.`);
-  if (ctx.state.guidance !== guidance) {
+  if (ctx.mentionedPr===undefined && ctx.state.guidance !== guidance) {
     ctx.state.heads = {};
     ctx.state.guidance = guidance;
   }
@@ -414,6 +411,7 @@ export async function reviewDocs(ctx:DocsContext, query: Gh = gh, edit = plan) {
       if (publish) {
         const general:string[] = [];
         const {latest,requests,completed} = await latestRequest(query,pr.number,delivery.request,general);
+        if (ctx.mentionedPr!==undefined && latest<=delivery.request) continue;
         if (latest>delivery.request) priorStyles = new Set();
         // Only maintain summaries created/adopted by this version. Never backfill old PRs on restart.
         const due = delivery.tracked && Date.now()-(delivery.checkedAt??0)>=10*60_000;
@@ -430,6 +428,7 @@ export async function reviewDocs(ctx:DocsContext, query: Gh = gh, edit = plan) {
           requested=latest;
           await acceptRequests(query,repo,pr.number,requests,delivery.request,ctx.report);
         }
+        if (ctx.mentionedPr!==undefined && !requested) continue;
         if (!requested && (delivery.published || delivery.inlineHead===pr.headRefOid)) {
           if (!due || !summary?.body.includes(statusStart)) continue;
           refresh=true;
@@ -551,6 +550,7 @@ export async function reviewDocs(ctx:DocsContext, query: Gh = gh, edit = plan) {
       }
     } catch (error) { ctx.report({repo,pr:pr.number,error:String(error)}); }
   }
+  if (ctx.mentionedPr!==undefined) return;
   const open = new Set(prs.map(pr=>String(pr.number)));
   for (const key of Object.keys(seen)) if (!open.has(key)) delete seen[key];
   for (const key of Object.keys(deliveries)) if (!open.has(key)) delete deliveries[key];

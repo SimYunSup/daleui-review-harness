@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="286" viewBox="0 0 1000 286" role="img" aria-labelledby="title desc">
   <title id="title">서비스 실행 모드</title>
-  <desc id="desc">브라우저 탐색과 PR 검토는 종료 15분 후, Vitest 탐색은 종료 60분 후 다시 시작합니다. 스킬 평가는 하루 한 번입니다.</desc>
+  <desc id="desc">게시 모드에서 새 리뷰 요청은 약 5초 간격으로 확인합니다. 브라우저 탐색과 전체 PR 검토는 종료 15분 후, Vitest 탐색은 종료 60분 후 다시 시작합니다. 스킬 평가는 하루 한 번입니다.</desc>
   <rect width="1000" height="286" rx="18" fill="#f2f6fc"/>
   <g font-family="Pretendard,Apple SD Gothic Neo,Malgun Gothic,Noto Sans CJK KR,sans-serif" fill="#132d52">
     <g transform="translate(22 22)">
@@ -19,10 +19,10 @@
       <rect width="296" height="164" rx="12" fill="white" stroke="#79baae" stroke-width="1.6"/>
       <text x="20" y="33" font-size="17" fill="#006857" font-weight="700">comment</text>
       <text x="20" y="75" font-size="24" font-weight="750">검증된 결과 게시</text>
-      <g font-size="18" fill="#354f73"><text x="20" y="112">코드·문서 PR에 리뷰를 남기고</text><text x="20" y="139">첫 요약을 갱신합니다.</text></g>
+      <g font-size="18" fill="#354f73"><text x="20" y="112">새 요청은 약 5초마다 확인해</text><text x="20" y="139">첫 요약을 갱신합니다.</text></g>
     </g>
     <rect x="22" y="202" width="956" height="62" rx="12" fill="#17365f"/>
     <text x="42" y="241" fill="white" font-size="20" font-weight="700">작업 주기</text>
-    <text x="175" y="241" fill="#e2eeff" font-size="18">종료 후 브라우저·PR은 15분, Vitest는 60분 뒤 다시 시작합니다. 스킬 평가는 하루 한 번</text>
+    <text x="175" y="241" fill="#e2eeff" font-size="18">종료 후 브라우저·전체 PR 점검은 15분, Vitest는 60분 뒤 재개 · 스킬 평가는 하루 한 번</text>
   </g>
 </svg>

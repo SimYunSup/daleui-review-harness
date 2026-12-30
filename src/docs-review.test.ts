@@ -415,6 +415,43 @@ test('버전별 구현과 대조한 후보도 반박 결과가 불완전하면 �
   expect(reports.at(-1)).toMatchObject({checked:['Switch@1.5.0'],rejected:1,style:1});
 });
 
+test('단일 문서 PR만 다시 조회해 권한과 제외 조건을 확인하고 다른 PR의 이력을 유지한다',async()=>{
+  const events=notifications(),writer={login:'editor',type:'User'};
+  const pr={number:4,author:writer,headRefOid:'abcdefg',state:'OPEN',isDraft:false,title:'문서',labels:[] as {name:string}[]};
+  const state={heads:{9:'unrelated'},docsDeliveries:{9:{request:11}}};
+  const reports:Record<string,unknown>[]=[];
+  let role='NONE',models=0,files=0;
+  const query=async(args:string[],input?:string)=>{
+    const notice=events.record(args,input);
+    if(notice!==undefined)return notice;
+    if(args[1]==='view' && args[2]==='4')return args.includes('--jq')?pr.headRefOid:JSON.stringify(pr);
+    if(args[1]==='user')return 'whatever-thinking-ai';
+    if(args[1]==='graphql')return JSON.stringify([{data:{repository:{pullRequest:{reviewThreads:{nodes:[]}}}}}]);
+    if(args.includes('POST') && args.includes('repos/DaleStudy/daleui.com/pulls/4/reviews'))return '90';
+    const path=args.at(-1)!;
+    if(path.includes('/issues/4/comments'))return JSON.stringify([[{id:12,user:writer,author_association:role,body:'@whatever-thinking-ai 리뷰'}]]);
+    if(path.includes('/pulls/4/reviews'))return '[[]]';
+    if(path.includes('/pulls/4/files')){files++;return JSON.stringify([[{filename:'guide.md',patch:'+문장입니다.'}]]);}
+    throw Error(`unexpected ${args.join(' ')}`);
+  };
+  const scan=()=>reviewDocs({state,publish:true,mentionedPr:4,report:r=>reports.push(r)},query,async()=>{models++;return '[]';});
+  await scan();
+  role='MEMBER';
+  pr.isDraft=true;await scan();
+  pr.isDraft=false;pr.title='[skip docs-review] 문서';await scan();
+  pr.title='문서';pr.labels=[{name:'skip-docs-review'}];await scan();
+  pr.labels=[];pr.state='MERGED';await scan();
+  expect([files,models,events.reactions.size,events.comments.length]).toEqual([0,0,0,0]);
+  pr.state='OPEN';await scan();await scan();
+  expect(reports.map(r=>r.error).filter(Boolean)).toEqual([]);
+  expect([files,models]).toEqual([1,1]);
+  expect([...events.reactions]).toEqual([12]);
+  expect(events.comments).toHaveLength(1);
+  expect(events.comments[0]).toContain('review-complete:12');
+  expect(state.heads[9]).toBe('unrelated');
+  expect(state.docsDeliveries[9]).toEqual({request:11});
+});
+
 test('수동 요청에만 완료 댓글을 남기고 이후 스레드 추적은 첫 리뷰만 갱신한다',async()=>{
   const user={login:'whatever-thinking-ai'},writer={login:'writer',type:'User'};
   const reviews=[{id:1,user:writer,body:'<!-- daleui-harness:docs-review:inline:0 -->'},

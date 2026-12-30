@@ -20,4 +20,4 @@ interface Context extends StateContext {
   run(sha: string, options: RunOptions): Promise<RunResult>;
 }
 export interface ExploreContext extends Context { sha: string; }
-export interface ReviewContext extends Context { publish: boolean; regressions?: Regression[]; buttonDesign?: ButtonDesignRecord; }
+export interface ReviewContext extends Context { publish: boolean; mentionedPr?: number; regressions?: Regression[]; buttonDesign?: ButtonDesignRecord; }

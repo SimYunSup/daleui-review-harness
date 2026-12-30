@@ -611,6 +611,38 @@ test('다른 계정은 게시하지 않고 새 대화 멘션만 같은 head를 �
   expect(h.conversation[2]).toContain('review-complete:7');
 });
 
+test('단일 PR 호출은 현재 명령을 다시 확인하고 다른 PR의 상태나 전체 점검과 중복되지 않는다',async()=>{
+  const {repo,head}=fixture();
+  const comments:Prior[]=[];
+  const h=harness({repo,head,publish:true,decide:()=> 'pass',prior:{conversation:comments}});
+  const state={prs:{11:{head:'other',publish:true,mention:12}}};
+  const ctx={...h.ctx(state),mentionedPr:7};
+  const pr={number:7,title:'Button',headRefOid:head,baseRefName:'main',isDraft:false,state:'OPEN',closingIssuesReferences:[]};
+  const exec:Exec=async(exe,args,input)=>{
+    if(exe==='gh' && args[1]==='view' && args.at(-1)?.includes('baseRefName')) {
+      expect(args[2]).toBe('7');
+      return JSON.stringify(pr);
+    }
+    return h.exec(exe,args,input);
+  };
+  expect(await review(ctx,exec)).toMatchObject({reviewed:0});
+  comments.push({id:22,login:'author',body:'@whatever-thinking-ai 리뷰'});
+  pr.isDraft=true;
+  expect(await review(ctx,exec)).toMatchObject({reviewed:0});
+  pr.isDraft=false;
+  pr.state='CLOSED';
+  expect(await review(ctx,exec)).toMatchObject({reviewed:0});
+  expect(h.reactions).toEqual([]);
+  pr.state='OPEN';
+  expect(await review(ctx,exec)).toMatchObject({reviewed:1,published:1});
+  expect(await review(ctx,exec)).toMatchObject({reviewed:0});
+  expect(h.ghCalls.some(call=>call.startsWith('pr list'))).toBe(false);
+  expect(state.prs[11]).toEqual({head:'other',publish:true,mention:12});
+  expect(await review(h.ctx(state),exec)).toMatchObject({reviewed:0});
+  expect(h.reactions).toEqual([22]);
+  expect(h.conversation.filter(body=>body.includes('review-complete:22'))).toHaveLength(1);
+});
+
 test('코드 리뷰 완료 게시 실패는 기존 검증·요약을 재실행하지 않고 해당 요청 알림만 복구한다',async()=>{
   const {repo,head}=fixture();
   const comments=[

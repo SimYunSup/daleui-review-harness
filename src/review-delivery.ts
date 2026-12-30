@@ -1,6 +1,21 @@
 export type Gh = (args: string[], input?: string) => Promise<string>;
 export const reviewer = 'whatever-thinking-ai';
-type Repo = 'DaleStudy/daleui' | 'DaleStudy/daleui.com';
+export type Repo = 'DaleStudy/daleui' | 'DaleStudy/daleui.com';
+export const codeCommand = new RegExp(String.raw`^@${reviewer}(?:\s+(?:다시\s*)?(?:리뷰|재검토|review)(?:해\s*주세요|해줘)?)?[.!]?\s*$`, 'i');
+export const docsCommand = /^@whatever-thinking-ai(?:[ \t]+(?:리뷰|review))?$/i;
+
+export function isRequest(repo:Repo,user:{login:string;type:string}|null,body:string|null,role?:string) {
+  if (user?.type!=='User' || !user.login || user.login.toLowerCase()===reviewer || !body) return false;
+  if (repo==='DaleStudy/daleui') return codeCommand.test(body.trim());
+  return (role==='OWNER' || role==='MEMBER' || role==='COLLABORATOR') && docsCommand.test(body.trim());
+}
+
+export async function openPulls<TPull extends {number:number}>(gh:Gh,repo:Repo,fields:string,mentionedPr?:number):Promise<TPull[]> {
+  if (mentionedPr===undefined)
+    return JSON.parse(await gh(['pr','list','--repo',repo,'--state','open','--limit','200','--json',fields]));
+  const pr:TPull & {state:string}=JSON.parse(await gh(['pr','view',String(mentionedPr),'--repo',repo,'--json',`${fields},state`]));
+  return pr.number===mentionedPr && pr.state==='OPEN' ? [pr] : [];
+}
 type Scope = 'checked' | 'partial' | 'failed' | 'empty';
 export interface Rerun {request:number; head:string; count:number; scope:Scope}
 export interface SummaryRef {kind:'review'|'conversation'; id:number}

@@ -3,6 +3,7 @@ import {reviewDocs,type CachedReview} from './docs-review';
 import {command,plan,recent,withState} from './runtime';
 import {explore} from './explore';
 import {review} from './review';
+import {mentionPoller,reviewLane} from './review-mentions';
 import {regressions} from './regressions';
 import {loadButtonDesignRecord} from './button-evidence';
 import {run, withExplorationSnapshot} from './sandbox';
@@ -53,26 +54,37 @@ export async function runSweep(track:'explore'|'browser', repo:string, dir:strin
 if(import.meta.main){
   const config=policy(process.env);
   const root=resolve(import.meta.dir,'..'),repo=resolve(process.env.DALEUI_REPO??join(root,'../daleui')),dir=resolve(process.env.DALEUI_STATE_DIR??join(root,'.harness'));
+  const publish=config.mode==='comment', docsDir=join(dir,'docs');
+  const code=reviewLane(mentionedPr=>withState(dir,'review',ctx=>review({...ctx,repo,plan,mentionedPr,
+    run:(sha,options)=>run(repo,sha,options),publish,regressions:regressions(join(root,'cases')),
+    buttonDesign:loadButtonDesignRecord(process.env.DALEUI_BUTTON_DESIGN_RECORD)})));
+  const docs=reviewLane(mentionedPr=>{
+    let cache:CachedReview[]|undefined;
+    return withState(docsDir,'review',ctx=>reviewDocs({...ctx,publish,mentionedPr,
+      cached:()=>cache ??= recent(docsDir,'review',200).map(row=>row.body as CachedReview),
+    }));
+  });
   const jobs=schedules(config,{
     explore:()=>runSweep('explore',repo,dir),
     browser:()=>runSweep('browser',repo,dir),
-    review:publish=>withState(dir,'review',ctx=>review({...ctx,repo,plan,run:(sha,options)=>run(repo,sha,options),
-      publish,regressions:regressions(join(root,'cases')),buttonDesign:loadButtonDesignRecord(process.env.DALEUI_BUTTON_DESIGN_RECORD)})),
+    review:()=>code(),
     skillEval:async()=>{
       const evalDir=join(dir,'evals');
       const result=await withState(evalDir,'review',ctx=>scheduledSkillEval(ctx,{repo,dir:evalDir}));
       if(result && result.outcome!=='pass') console.error(`skill-eval: ${result.outcome}: ${result.output}`);
     },
   });
-  const docsDir = join(dir,'docs');
-  if(config.mode!=='off')jobs.push({name:'docs-review',minutes:15,run:()=>{
-    let cache:CachedReview[]|undefined;
-    return withState(docsDir,'review',ctx=>reviewDocs({...ctx,publish:config.mode==='comment',
-      cached:()=>cache ??= recent(docsDir,'review',200).map(row=>row.body as CachedReview),
-    }));
-  }});
-  await Promise.all(jobs.map(async job=>{for(;;){
+  if(config.mode!=='off')jobs.push({name:'docs-review',minutes:15,run:()=>docs()});
+  const loops=jobs.map(async job=>{for(;;){
     try {await job.run();}catch(e){console.error(`${job.name}: ${e instanceof Error?e.message:String(e)}`);}
     await Bun.sleep(job.minutes*60_000);
-  }}));
+  }});
+  if (publish) {
+    const poll=mentionPoller((repo,pr)=>{
+      const enqueue=repo==='DaleStudy/daleui' ? code : docs;
+      void enqueue(pr).catch(error=>console.error(`mention ${repo}#${pr}: ${error}`));
+    });
+    loops.push((async()=>{for (;;) await Bun.sleep(1000*await poll());})());
+  }
+  await Promise.all(loops);
 }
