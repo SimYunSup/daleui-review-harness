@@ -18,7 +18,16 @@ kind는 다음 중 하나입니다. technical은 같은 파일의 현재 예제�
 원문(original)은 추가된 줄에서 그대로 인용하고 교정문(rewrite)과 이유(reason)를 함께 적습니다. 서로 다른 대목은 하나씩 나눕니다. JSON 배열만 반환합니다: [{"kind":"style","original":"원문","rewrite":"교정문","reason":"이유","sources":[]}]. technical에는 evidence도 필수입니다. 수정할 곳이 없으면 []를 반환합니다.`;
 
 type Gh = (args: string[], input?: string) => Promise<string>;
-const gh: Gh = (args,input) => command('gh', args, {input});
+const gh: Gh = async (args,input) => {
+  try {
+    return await command('gh', args, {input});
+  } catch (error) {
+    // Only record the operation, never the review payload, query variables or prompt.
+    const endpoint = args.find(arg=>arg.startsWith(`repos/${repo}/`))?.split('?')[0];
+    const operation = endpoint ?? (args[1]==='graphql' ? (input ? 'updatePullRequestReview' : 'reviewThreads') : args.slice(0,2).join(' '));
+    throw Error(`${operation}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+};
 const reviewer = 'whatever-thinking-ai';
 const skipLabel = 'skip-docs-review';
 const skipTitle = '[skip docs-review]';
@@ -69,8 +78,18 @@ function technicalTerms(text:string) {
   return text.match(/`+[^`\n]+`+|\]\([^)]+\)|https?:\/\/[^\s)]+|[A-Za-z_][\w-]*|[+-]?\d+(?:[.,]\d+)*(?:%|초|분|시간|일|개|회|배|자)?/g) ?? [];
 }
 
+function reviewJson(response:string, phase:string):unknown {
+  const text = response.trim();
+  const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(text);
+  try {
+    return JSON.parse(fenced?.[1] ?? text);
+  } catch {
+    throw Error(`${phase}: JSON 배열 형식이 올바르지 않습니다.`);
+  }
+}
+
 function parseSuggestions(pr:number, file:string, patch:string, additions:ProseBlock[], references:Reference[], response:string, implementation?:Implementation) {
-  const items:unknown = JSON.parse(response);
+  const items = reviewJson(response,`교정 ${file}`);
   if (!Array.isArray(items)) throw Error(`교정 결과가 배열이 아닙니다: ${file}`);
   if (!items.length) return [];
   const ids = new Set<string>();
@@ -201,7 +220,7 @@ function prepare(file:string, patch:string, history?:Discussion, implementation?
 원문이 맞는 이유와 수정 시 잃는 조건을 먼저 찾으세요. 공통 문구, 의도적 반복, 이미 기각한 제안, 근거 없는 기술 주장, 내용 추가와 의미 변질은 drop입니다. 구현에서 확인할 수 없는 동작을 추정하지 마세요. 기술 오류는 인용이 실제 모순을 입증하는 경우만, 오해 소지는 구체적으로 사용 방법이 달라질 때만 keep입니다. 단순 어휘나 문체 선호는 style로 낮추세요. 의심이 남으면 drop입니다.
 각 후보마다 id, objection(원문을 유지할 근거), reason(반박 검토 결과), verdict(keep, style, drop)를 담은 JSON 배열만 반환하세요.
 ${JSON.stringify({file,diff:patch,implementation,discussion,candidates})}`);
-      const decisions:unknown=JSON.parse(answer);
+      const decisions=reviewJson(answer,`반박 검증 ${file}`);
       if (!Array.isArray(decisions) || decisions.length!==candidates.length) throw Error('반박 검증 결과 누락');
       const byId=new Map(decisions.map(d=>[d?.id,d]));
       const accepted:Suggestion[]=[];
@@ -239,7 +258,7 @@ if (import.meta.main) {
 type Pull = {number:number; headRefOid:string; author:{login:string}; isDraft:boolean; title:string; labels:{name:string}[]};
 // Older states also set inlineHead for code-only changes, so it isn't proof of publication.
 type Delivery = {inlineHead?:string; published?:boolean; request:number; tracked?:ThreadStates; checkedAt?:number};
-type Summary = {id:number; body:string};
+type Summary = {id:number; nodeId:string; body:string};
 export type CachedReview = {pr:number; head:string; repo:string; published?:boolean; suggestions?:Suggestion[]};
 
 async function pages<T>(query:Gh,path:string):Promise<T[]> {
@@ -267,14 +286,15 @@ async function latestRequest(query:Gh,pr:number,answered:number,general:string[]
 }
 
 async function reconcileDelivery(query:Gh,pr:Pull,delivery:Delivery,general?:string[],priorStyles?:Set<string>) {
-  const reviews = await pages<{id:number;user:{login:string}|null; commit_id:string; body:string|null}>(query,`pulls/${pr.number}/reviews`);
+  const reviews = await pages<{id:number;node_id:string;user:{login:string}|null; commit_id:string; body:string|null}>(query,`pulls/${pr.number}/reviews`);
   let legacy = false, summary:Summary|undefined;
   for (const review of reviews) {
     if (review.user?.login.toLowerCase() !== reviewer) continue;
     const receipt = receiptPattern.exec(review.body ?? '');
     if (!receipt) continue;
     if (receipt[1] && review.body && Number.isSafeInteger(review.id)) {
-      summary ??= {id:review.id,body:review.body};
+      if (!review.node_id) throw Error('기존 문서 리뷰의 GitHub 노드 ID가 없습니다.');
+      summary ??= {id:review.id,nodeId:review.node_id,body:review.body};
       if (review.body.includes(statusStart)) delivery.tracked ??= {};
     }
     if (priorStyles && review.body) {
@@ -364,9 +384,17 @@ async function currentHead(query:Gh,number:number) {
     '--jq',`select(.state == "OPEN" and (.isDraft | not) and (.title | ascii_downcase | contains("${skipTitle}") | not) and (any(.labels[]; .name | ascii_downcase == "${skipLabel}") | not)) | .headRefOid`]);
 }
 
-async function updateSummary(query:Gh,pr:number,summary:Summary,body:string) {
-  if (summary.body!==body) await query(['api','--method','PUT',`repos/${repo}/pulls/${pr}/reviews/${summary.id}`,
-    '--input','-','--jq','.id'],JSON.stringify({body}));
+async function updateSummary(query:Gh,summary:Summary,body:string) {
+  if (summary.body===body) return;
+  const mutation=`mutation($input:UpdatePullRequestReviewInput!) {
+    updatePullRequestReview(input:$input) { pullRequestReview { id body } }
+  }`;
+  const result=JSON.parse(await query(['api','graphql','--input','-'],JSON.stringify({
+    query:mutation,variables:{input:{pullRequestReviewId:summary.nodeId,body}},
+  })));
+  const updated=result.data?.updatePullRequestReview?.pullRequestReview;
+  if (result.errors?.length || updated?.id!==summary.nodeId || updated.body!==body)
+    throw Error('GitHub에서 문서 종합 리뷰의 변경을 확인하지 못했습니다.');
 }
 
 export async function reviewDocs(ctx:DocsContext, query: Gh = gh, edit = plan) {
@@ -418,7 +446,7 @@ export async function reviewDocs(ctx:DocsContext, query: Gh = gh, edit = plan) {
         const body=withStatus(summary.body,lifecycle.block);
         if (body!==summary.body) {
           if (await currentHead(query,pr.number)!==pr.headRefOid) continue;
-          await updateSummary(query,pr.number,summary,body);
+          await updateSummary(query,summary,body);
         }
         delivery.tracked=lifecycle.states;
         delivery.checkedAt=Date.now();
@@ -500,7 +528,7 @@ export async function reviewDocs(ctx:DocsContext, query: Gh = gh, edit = plan) {
           await query(['api','--method','POST',`repos/${repo}/pulls/${pr.number}/reviews`,'--input','-','--jq','.id'],
             JSON.stringify({commit_id:current,event:'COMMENT',body:message,comments:[...comments.values()]}));
         }
-        if (summary) await updateSummary(query,pr.number,summary,body);
+        if (summary) await updateSummary(query,summary,body);
         delivery.tracked=lifecycle.states;
         delivery.checkedAt=Date.now();
       }

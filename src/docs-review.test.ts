@@ -355,9 +355,9 @@ test('버전별 구현과 대조한 후보도 반박 결과가 불완전하면 �
       const verified=JSON.parse(await confirmFindings(prompt));
       verified[1].verdict='drop';
       verified[2].verdict='style';
-      return JSON.stringify(verified.reverse());
+      return '```JSON\r\n'+JSON.stringify(verified.reverse())+'\r\n```';
     }
-    return JSON.stringify(edits);
+    return '  ```json\n'+JSON.stringify(edits)+'\n```\n';
   });
   await run();
   expect(sent).toHaveLength(0);
@@ -377,8 +377,8 @@ test('버전별 구현과 대조한 후보도 반박 결과가 불완전하면 �
 test('첫 봇 리뷰만 편집하고 Resolve와 수정을 구분하며 재발해도 새 댓글을 자동으로 달지 않는다',async()=>{
   const user={login:'whatever-thinking-ai'},writer={login:'writer',type:'User'};
   const reviews=[{id:1,user:writer,body:'<!-- daleui-harness:docs-review:inline:0 -->'},
-    {id:2,user,body:'과거 요약\n<!-- daleui-harness:docs-review:inline:0 -->'},
-    {id:3,user,body:'두 번째 요약\n<!-- daleui-harness:docs-review:inline:0 -->'}];
+    {id:2,node_id:'first',user,body:'과거 요약\n<!-- daleui-harness:docs-review:inline:0 -->'},
+    {id:3,node_id:'second',user,body:'두 번째 요약\n<!-- daleui-harness:docs-review:inline:0 -->'}];
   const root={id:'c',author:user,body:'- 원문: 기존 문장\n- 제안: 교정 문장',url:'https://github.com/DaleStudy/daleui.com/pull/4#discussion_r42'};
   const thread={path:'guide.md',isResolved:false,isOutdated:false,root:{nodes:[root]},recent:{nodes:[root,{id:'r',author:writer,body:'확인 중입니다.'}]}};
   const delivery={request:0,checkedAt:0},state={docsDeliveries:{4:delivery}};
@@ -388,12 +388,14 @@ test('첫 봇 리뷰만 편집하고 Resolve와 수정을 구분하며 재발해
     if(args[1]==='list')return JSON.stringify([{number:4,headRefOid:head,author:writer}]);
     if(args[1]==='user')return user.login;
     if(args[1]==='view')return head;
-    if(args[1]==='graphql')return JSON.stringify([{data:{repository:{pullRequest:{reviewThreads:{nodes:[thread]}}}}}]);
-    if(input){
-      writes.push(`${args[2]} ${args[3]}`);
-      reviews[1].body=JSON.parse(input).body;
-      return '2';
+    if(args[1]==='graphql' && input){
+      const {pullRequestReviewId,body}=JSON.parse(input).variables.input;
+      writes.push(pullRequestReviewId);
+      const review=reviews.find(r=>r.node_id===pullRequestReviewId)!;
+      review.body=body;
+      return JSON.stringify({data:{updatePullRequestReview:{pullRequestReview:{id:pullRequestReviewId,body}}}});
     }
+    if(args[1]==='graphql')return JSON.stringify([{data:{repository:{pullRequest:{reviewThreads:{nodes:[thread]}}}}}]);
     const path=args.at(-1)!;
     if(path.includes('/issues/'))return JSON.stringify([[{id:5,user:writer,author_association:'MEMBER',body:`@${user.login}`} ]]);
     if(path.includes('/reviews?'))return JSON.stringify([reviews]);
@@ -417,8 +419,49 @@ test('첫 봇 리뷰만 편집하고 Resolve와 수정을 구분하며 재발해
   expect(reviews[1].body).toContain('docs-review:inline:5');
   expect(reviews[1].body).toContain('Resolve conversation');
   expect(errors).toEqual([]);
-  expect(writes).toEqual(Array(5).fill('PUT repos/DaleStudy/daleui.com/pulls/4/reviews/2'));
+  expect(writes).toEqual(Array(5).fill('first'));
+  expect(reviews[2].body).toContain('두 번째 요약');
   expect(calls).toBe(1);
+});
+
+test('추가 설명과 불일치 응답은 재리뷰를 소비하지 않고 원래 리뷰에만 다시 시도한다',async()=>{
+  const user={login:'whatever-thinking-ai'};
+  const prior={id:6405750846,node_id:'review-node',user,body:'이전 리뷰\n<!-- daleui-harness:docs-review:inline:0 -->'};
+  const delivery={request:0,published:true};
+  const reports:Record<string,unknown>[]=[];
+  const ctx={state:{docsDeliveries:{279:delivery}},publish:true,report:(r:Record<string,unknown>)=>reports.push(r)};
+  let output='```json\n[]\n```\n다른 내용', writes=0;
+  const query=async(args:string[],input?:string)=>{
+    if(args[1]==='list')return JSON.stringify([{number:279,headRefOid:'head',author:{login:'writer'}}]);
+    if(args[1]==='view')return 'head';
+    if(args[1]==='user')return user.login;
+    if(args[1]==='graphql' && input){
+      const {body,pullRequestReviewId}=JSON.parse(input).variables.input;
+      expect(pullRequestReviewId).toBe(prior.node_id);
+      writes++;
+      if(writes>1)prior.body=body;
+      return JSON.stringify({data:{updatePullRequestReview:{pullRequestReview:{id:prior.node_id,body:prior.body}}}});
+    }
+    if(args[1]==='graphql')return JSON.stringify([{data:{repository:{pullRequest:{reviewThreads:{nodes:[]}}}}}]);
+    const path=args.at(-1)!;
+    if(path.includes('/issues/'))return JSON.stringify([[{id:8216048613,user:{login:'writer',type:'User'},author_association:'COLLABORATOR',body:`@${user.login} 리뷰`}]]);
+    if(path.includes('/reviews?'))return JSON.stringify([[prior]]);
+    if(path.includes('/files?'))return JSON.stringify([[{filename:'input.mdx',patch:'+실제 문서입니다.'}]]);
+    throw Error('새 댓글을 작성하면 안 됩니다.');
+  };
+  const scan=()=>reviewDocs(ctx,query,async()=>output);
+  await scan();
+  expect(writes).toBe(0);
+  expect(reports.at(-1)?.error).toContain('교정 input.mdx');
+  output='```\n[]\n```';
+  await scan();
+  expect(delivery.request).toBe(0);
+  expect(reports.at(-1)?.error).toContain('변경을 확인하지 못했습니다');
+  await scan();
+  await scan();
+  expect(delivery.request).toBe(8216048613);
+  expect(prior.body).toContain('docs-review:inline:8216048613');
+  expect(writes).toBe(2);
 });
 
 test('이전 코드로 밀린 스레드를 수정으로 간주하지 않고 사람이 다시 열면 표시한다',()=>{
