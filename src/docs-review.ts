@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {badges} from './review-badges';
+import {acceptRequests,completedRequest,pendingRerun,postCompletion,rerunMarker,reviewer,updateReview,type Gh,type Rerun} from './review-delivery';
 import {implementationFor,type Implementation} from './docs-implementation';
 import {literal,statusStart,trackThreads,withStatus,type DocsThread,type ThreadStates} from './docs-lifecycle';
 import {command, plan} from './runtime';
@@ -17,7 +18,6 @@ kind는 다음 중 하나입니다. technical은 같은 파일의 현재 예제�
 문서는 ~합니다체로 씁니다. ~해요, ~하세요, ~보세요로 바꾸지 않습니다. 추상적인 효용이나 반복되는 도입 대신 예제에서 확인할 동작을 설명합니다. 같은 주의를 여러 절에서 반복하지 않되 고유한 조건은 남깁니다. 억지로 세 항목을 채우지 않습니다.
 원문(original)은 추가된 줄에서 그대로 인용하고 교정문(rewrite)과 이유(reason)를 함께 적습니다. 서로 다른 대목은 하나씩 나눕니다. JSON 배열만 반환합니다: [{"kind":"style","original":"원문","rewrite":"교정문","reason":"이유","sources":[]}]. technical에는 evidence도 필수입니다. 수정할 곳이 없으면 []를 반환합니다.`;
 
-type Gh = (args: string[], input?: string) => Promise<string>;
 const gh: Gh = async (args,input) => {
   try {
     return await command('gh', args, {input});
@@ -28,7 +28,6 @@ const gh: Gh = async (args,input) => {
     throw Error(`${operation}: ${error instanceof Error ? error.message : String(error)}`);
   }
 };
-const reviewer = 'whatever-thinking-ai';
 const skipLabel = 'skip-docs-review';
 const skipTitle = '[skip docs-review]';
 const requestPattern = /^@whatever-thinking-ai(?:[ \t]+(?:리뷰|review))?$/i;
@@ -271,10 +270,17 @@ async function latestRequest(query:Gh,pr:number,answered:number,general:string[]
     id:number; user:{login:string; type:string}|null; author_association:string; body:string|null;
   }>(query,`issues/${pr}/comments`);
   let latest = answered;
+  const requests:number[]=[];
+  const completed=new Set<number>();
   for (const {id,user,author_association:role,body} of comments) {
+    const done=completedRequest(user?.login,body);
+    if (done!==undefined) completed.add(done);
     if (user?.type === 'User' && user.login.toLowerCase() !== reviewer &&
         (role === 'OWNER' || role === 'MEMBER' || role === 'COLLABORATOR') &&
-        requestPattern.test(body?.trim() ?? '')) latest = Math.max(latest,id);
+        Number.isSafeInteger(id) && id>answered && requestPattern.test(body?.trim() ?? '')) {
+      requests.push(id);
+      latest=Math.max(latest,id);
+    }
   }
   if (latest>answered) {
     for (const {user,body} of comments.slice(-12)) {
@@ -282,12 +288,12 @@ async function latestRequest(query:Gh,pr:number,answered:number,general:string[]
         general.push(body.slice(0,800));
     }
   }
-  return latest;
+  return {latest,requests,completed};
 }
 
 async function reconcileDelivery(query:Gh,pr:Pull,delivery:Delivery,general?:string[],priorStyles?:Set<string>) {
   const reviews = await pages<{id:number;node_id:string;user:{login:string}|null; commit_id:string; body:string|null}>(query,`pulls/${pr.number}/reviews`);
-  let legacy = false, summary:Summary|undefined;
+  let legacy = false, summary:Summary|undefined, answered=delivery.request;
   for (const review of reviews) {
     if (review.user?.login.toLowerCase() !== reviewer) continue;
     const receipt = receiptPattern.exec(review.body ?? '');
@@ -305,13 +311,13 @@ async function reconcileDelivery(query:Gh,pr:Pull,delivery:Delivery,general?:str
     }
     if (!receipt[1] && review.commit_id === pr.headRefOid) legacy = true;
     else delivery.published = true;
-    delivery.request = Math.max(delivery.request,Number(receipt[2]));
+    answered = Math.max(answered,Number(receipt[2]));
   }
   if (general) {
     const summaries = reviews.filter(r=>r.user?.login.toLowerCase()!==reviewer && r.body?.trim());
     for (const r of summaries.slice(-6)) general.push(r.body!.slice(0,800));
   }
-  return {legacy,summary};
+  return {legacy,summary,answered};
 }
 
 function anchor(blocks:ProseBlock[],original:string) {
@@ -384,19 +390,6 @@ async function currentHead(query:Gh,number:number) {
     '--jq',`select(.state == "OPEN" and (.isDraft | not) and (.title | ascii_downcase | contains("${skipTitle}") | not) and (any(.labels[]; .name | ascii_downcase == "${skipLabel}") | not)) | .headRefOid`]);
 }
 
-async function updateSummary(query:Gh,summary:Summary,body:string) {
-  if (summary.body===body) return;
-  const mutation=`mutation($input:UpdatePullRequestReviewInput!) {
-    updatePullRequestReview(input:$input) { pullRequestReview { id body } }
-  }`;
-  const result=JSON.parse(await query(['api','graphql','--input','-'],JSON.stringify({
-    query:mutation,variables:{input:{pullRequestReviewId:summary.nodeId,body}},
-  })));
-  const updated=result.data?.updatePullRequestReview?.pullRequestReview;
-  if (result.errors?.length || updated?.id!==summary.nodeId || updated.body!==body)
-    throw Error('GitHub에서 문서 종합 리뷰의 변경을 확인하지 못했습니다.');
-}
-
 export async function reviewDocs(ctx:DocsContext, query: Gh = gh, edit = plan) {
   const {publish = false} = ctx;
   const prs: Pull[] = JSON.parse(await query(['pr','list','--repo',repo,'--state','open','--limit','200','--json','number,headRefOid,author,isDraft,title,labels']));
@@ -420,13 +413,23 @@ export async function reviewDocs(ctx:DocsContext, query: Gh = gh, edit = plan) {
       const delivery = deliveries[pr.number] ??= {request:0};
       if (publish) {
         const general:string[] = [];
-        const latest = await latestRequest(query,pr.number,delivery.request,general);
+        const {latest,requests,completed} = await latestRequest(query,pr.number,delivery.request,general);
         if (latest>delivery.request) priorStyles = new Set();
         // Only maintain summaries created/adopted by this version. Never backfill old PRs on restart.
         const due = delivery.tracked && Date.now()-(delivery.checkedAt??0)>=10*60_000;
-        if ((!delivery.published && delivery.inlineHead !== pr.headRefOid) || priorStyles || due)
-          ({legacy,summary}=await reconcileDelivery(query,pr,delivery,priorStyles ? general : undefined,priorStyles));
-        if (latest>delivery.request) requested=latest;
+        if ((!delivery.published && delivery.inlineHead !== pr.headRefOid) || priorStyles || due) {
+          const prior=await reconcileDelivery(query,pr,delivery,priorStyles ? general : undefined,priorStyles);
+          ({legacy,summary}=prior);
+          if (summary && prior.answered>delivery.request && requests.includes(prior.answered) && !completed.has(prior.answered)) {
+            const pending=pendingRerun(summary.body,prior.answered);
+            if (pending) await postCompletion(query,repo,pr.number,{kind:'review',id:summary.id},pending);
+          }
+          delivery.request=prior.answered;
+        }
+        if (latest>delivery.request) {
+          requested=latest;
+          await acceptRequests(query,repo,pr.number,requests,delivery.request,ctx.report);
+        }
         if (!requested && (delivery.published || delivery.inlineHead===pr.headRefOid)) {
           if (!due || !summary?.body.includes(statusStart)) continue;
           refresh=true;
@@ -446,7 +449,7 @@ export async function reviewDocs(ctx:DocsContext, query: Gh = gh, edit = plan) {
         const body=withStatus(summary.body,lifecycle.block);
         if (body!==summary.body) {
           if (await currentHead(query,pr.number)!==pr.headRefOid) continue;
-          await updateSummary(query,summary,body);
+          await updateReview(query,summary.nodeId,body);
         }
         delivery.tracked=lifecycle.states;
         delivery.checkedAt=Date.now();
@@ -522,13 +525,19 @@ export async function reviewDocs(ctx:DocsContext, query: Gh = gh, edit = plan) {
         // Retain exact-match receipts across summary edits, not stale recommendations.
         const markers=summary?.body.match(/^<!-- daleui-harness:style:[a-f0-9]{24}:[a-f0-9]{24} -->$/gm);
         if (markers) body=body.replace(receiptPattern,match=>`${markers.join('\n')}\n${match}`);
+        const result:Rerun|undefined=requested ? {request:requested,head:current,count:comments.size+styles.length,
+          scope:!hasProse ? 'empty' : missing.length || unplaced ? 'partial' : 'checked'} : undefined;
+        if (result) body=body.replace(receiptPattern,match=>`${rerunMarker(result)}\n${match}`);
         if (body.length>65_535) throw Error('문서 종합 리뷰가 GitHub 길이 한도를 초과했습니다.');
+        let summaryId=summary?.id;
         if (!summary || comments.size) {
           const message=summary ? `[종합 리뷰](https://github.com/${repo}/pull/${pr.number}#pullrequestreview-${summary.id}) · 새 교정 댓글 ${comments.size}개` : body;
-          await query(['api','--method','POST',`repos/${repo}/pulls/${pr.number}/reviews`,'--input','-','--jq','.id'],
+          const id=await query(['api','--method','POST',`repos/${repo}/pulls/${pr.number}/reviews`,'--input','-','--jq','.id'],
             JSON.stringify({commit_id:current,event:'COMMENT',body:message,comments:[...comments.values()]}));
+          summaryId ??= Number(id);
         }
-        if (summary) await updateSummary(query,summary,body);
+        if (summary && summary.body!==body) await updateReview(query,summary.nodeId,body);
+        if (result) await postCompletion(query,repo,pr.number,{kind:'review',id:summaryId!},result);
         delivery.tracked=lifecycle.states;
         delivery.checkedAt=Date.now();
       }

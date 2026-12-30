@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {badges} from './review-badges';
+import {acceptRequests, completedRequest, pendingRerun, postCompletion, rerunMarker, reviewer, updateReview, type Gh, type Rerun, type SummaryRef} from './review-delivery';
 import {buttonEvidence} from './button-evidence';
 import {behaviorRules, type Observation} from './behavior';
 import type {ReviewContext, RunOptions, RunResult} from './types';
@@ -45,13 +46,12 @@ interface PrState {
   head: string; publish: boolean; published: string[]; evidenceKey: string | null; mention?: number; retry?: boolean;
   lifecycle?: Tracked[];
 }
-type Gh = (args: string[], input?: string) => Promise<string>;
 interface Comment {
   id: number; login: string; type: string; body: string; created: string;
   node?: string; reply?: number; review?: number; state?: string;
 }
 interface Discussion {
-  comments: Comment[]; reviews: Comment[]; receipt: number; mention?: number;
+  comments: Comment[]; reviews: Comment[]; receipt: number; mention?: number; requests: number[]; answered: number;
   summary?: {kind: 'review' | 'conversation'; comment: Comment};
 }
 interface Verdict {key: string; verdict: 'affirm' | 'suppress'; counterargument: string; reason: string}
@@ -60,7 +60,6 @@ interface Publication {
   checks: CheckReport[]; componentEvidence: {component: string}[];
 }
 interface CheckEvidence {report: CheckReport; scope: string; source?: string}
-const reviewer = 'whatever-thinking-ai';
 const summaryMark = 'daleui-harness:summary:';
 const mentionPattern = new RegExp(String.raw`^@${reviewer}(?:\s+(?:다시\s*)?(?:리뷰|재검토|review)(?:해\s*주세요|해줘)?)?[.!]?\s*$`, 'i');
 export interface ReviewSummary {
@@ -109,10 +108,17 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
         const answered = completed[pr.number];
         const discussion = await readDiscussion(gh, pr.number, answered ?? prev?.mention ?? 0, answered === undefined);
         if (!discussion) continue;
-        if (discussion.summary && !discussion.mention) {
+        const prior=discussion.summary;
+        if (prior && discussion.requests.includes(discussion.answered)) {
+          const sent=discussion.comments.some(c=>completedRequest(c.login,c.body)===discussion.answered);
+          const pending=pendingRerun(prior.comment.body,discussion.answered);
+          if (pending && !sent) await postCompletion(gh,REPO,pr.number,{kind:prior.kind,id:prior.comment.id},pending);
+        }
+        if (prior && !discussion.mention) {
           completed[pr.number] = discussion.receipt;
           continue;
         }
+        await acceptRequests(gh,REPO,pr.number,discussion.requests,discussion.answered,ctx.report);
         discussions.set(pr.number, discussion);
       } catch (error) {
         ctx.report({track:'review',pr:pr.number,outcome:'mention-error',error:String(error)});
@@ -323,7 +329,7 @@ async function decideFindings(ctx: ReviewContext, gh: Gh, number: number, checks
           else if (c.review && c.node) roots.set(c.node, item);
           continue;
         }
-        if (summaryReceipt(c) !== undefined) continue;
+        if (summaryReceipt(c) !== undefined || completedRequest(c.login,c.body)!==undefined) continue;
       }
       if (c.body && !mentionPattern.test(c.body.trim())) context.push(c.body.slice(0, 2000));
     }
@@ -568,6 +574,7 @@ function summaryReceipt(comment: Comment) {
 async function readDiscussion(gh: Gh, number: number, previous: number, initial: boolean): Promise<Discussion | undefined> {
   const comments = await readComments(gh, `issues/${number}/comments`);
   let latest = 0, receipt = previous;
+  const requests:number[]=[];
   let summary: Discussion['summary'];
   const collect = (comment: Comment, kind: 'review' | 'conversation') => {
     const answered = summaryReceipt(comment);
@@ -579,12 +586,15 @@ async function readDiscussion(gh: Gh, number: number, previous: number, initial:
   for (const c of comments) {
     collect(c, 'conversation');
     // A standalone conversation command, never quoted code, review text or bot output.
-    if (!ours(c) && c.type === 'User' && c.login && Number.isSafeInteger(c.id) && mentionPattern.test(c.body.trim())) latest = Math.max(latest, c.id);
+    if (!ours(c) && c.type === 'User' && c.login && Number.isSafeInteger(c.id) && c.id>previous && mentionPattern.test(c.body.trim())) {
+      requests.push(c.id);
+      latest = Math.max(latest, c.id);
+    }
   }
-  if (!initial && latest <= receipt) return;
+  if (!initial && !requests.length) return;
   const reviews = await readComments(gh, `pulls/${number}/reviews`);
   for (const c of reviews) collect(c, 'review');
-  return {comments, reviews, summary, receipt: Math.max(latest, receipt), mention: latest > receipt ? latest : undefined};
+  return {comments, reviews, summary, requests, answered:receipt, receipt: Math.max(latest, receipt), mention: latest > receipt ? latest : undefined};
 }
 
 async function threadStates(gh: Gh, number: number, roots: Map<string, Tracked>) {
@@ -645,13 +655,16 @@ async function publishReview(gh: Gh, number: number, head: string, base: string,
   const resolve = '수정 후에는 “수정했습니다” 답글 대신 Resolve conversation으로 스레드를 닫아 주세요.';
   const full = (f: Finding, context = '') => `**${badges[priority(f)]} ${f.title}**\n\n${reviewer} · AI 리뷰 · ${f.domain}\n\n${context}${f.detail}\n\n${prompt}\n\n${resolve}\n\n<!-- ${MARK}${f.key} -->`;
   const inline = findings.filter((f): f is Finding & {path: string; line: number} => f.path !== undefined && f.line !== undefined);
-  const write = (method: 'POST' | 'PATCH' | 'PUT', path: string, payload: object) =>
-    gh(['api', '--method', method, `repos/${REPO}/${path}`, '--input', '-'], JSON.stringify(payload));
+  const write = (method: 'POST' | 'PATCH', path: string, payload: object) =>
+    gh(['api', '--method', method, `repos/${REPO}/${path}`, '--input', '-', '--jq', '.id'], JSON.stringify(payload));
   const ordered = [...findings].sort((a,b)=>priority(a).localeCompare(priority(b)));
   const statuses = {open:'검사 실패 지속', fixed:'수정 확인', reintroduced:'재발'};
   const threads = {open:'스레드 열림', resolved:'스레드 Resolve 완료', dismissed:'리뷰 기각'};
   const history = lifecycle.filter(item => !findings.some(f => f.key === item.key)).map(item =>
     `- **${item.unverified ? '미검증' : statuses[item.status]}** · ${item.title}${item.thread ? ` · ${threads[item.thread]}` : ''}`);
+  const rerun:Rerun|undefined=mention ? {request:mention,head,count:findings.length,
+    scope:!result.checks.length ? 'empty' : result.checks.some(c=>c.head==='fail') ? 'failed' :
+      coverage.incomplete || lifecycle.some(item=>item.unverified) ? 'partial' : 'checked'} : undefined;
   const summary = [
     header,
     ...(!ordered.length ? [noFindingsText(result)] : []),
@@ -664,11 +677,13 @@ async function publishReview(gh: Gh, number: number, head: string, base: string,
     ...(ordered.length ? ['P1: 공개 동작·패키지 계약 위반 · P2: 문서 링크 오류', resolve] : []),
     `재검토하려면 PR 대화에 \`@${reviewer} 리뷰\`만 새 댓글로 남겨 주세요. 15분마다 확인합니다.`,
     ...lifecycle.filter(item => item.scope).map(item => `<!-- daleui-harness:check:${item.key}:${item.scope}:${item.status} -->`),
+    ...(rerun ? [rerunMarker(rerun)] : []),
     `<!-- ${summaryMark}${receipt} -->`,
   ].join('\n\n');
   const fallback = (f: Finding) => write('POST', `issues/${number}/comments`,
     {body: full(f, f.path && f.line ? `\`${f.path}:${f.line}\`\n\n` : '')});
-  // Write the receipt last: a partial failure must leave the request retryable.
+  // Save the result before its notification so a lost reply only needs a delivery retry.
+  let ref:SummaryRef|undefined=prior && {kind:prior.kind,id:prior.comment.id};
   for (const f of findings) if (!f.path || !f.line) await fallback(f);
   if (inline.length) {
     const comment = (f: Finding) => ({path: f.path, line: f.line, side: 'RIGHT', body: full(f)});
@@ -683,18 +698,28 @@ async function publishReview(gh: Gh, number: number, head: string, base: string,
       }
     } else {
       try {
-        await write('POST', `pulls/${number}/reviews`, {commit_id: head, event: 'COMMENT', body:summary, comments:inline.map(comment)});
-        return true;
+        const id=await write('POST', `pulls/${number}/reviews`, {commit_id: head, event: 'COMMENT', body:summary, comments:inline.map(comment)});
+        ref={kind:'review',id:Number(id)};
       } catch (e) {
         if (!(e instanceof Error) || !e.message.includes('HTTP 422')) throw e;
         for (const f of inline) await fallback(f);
       }
     }
   }
-  if (!prior) await write('POST', `issues/${number}/comments`, {body:summary});
-  else if (prior.comment.body === summary) return findings.length > 0;
-  else if (prior.kind === 'review') await write('PUT', `pulls/${number}/reviews/${prior.comment.id}`, {body:summary});
-  else await write('PATCH', `issues/comments/${prior.comment.id}`, {body:summary});
+  if (!ref) {
+    const id=await write('POST', `issues/${number}/comments`, {body:summary});
+    ref={kind:'conversation',id:Number(id)};
+  } else if (prior) {
+    if (prior.comment.body === summary) return findings.length > 0;
+    if (prior.kind === 'review') {
+      if (!prior.comment.node) throw Error('기존 코드 리뷰의 GitHub 노드 ID가 없습니다.');
+      await updateReview(gh,prior.comment.node,summary);
+    } else {
+      const id=await write('PATCH', `issues/comments/${prior.comment.id}`, {body:summary});
+      if (Number(id)!==prior.comment.id) throw Error('GitHub에서 종합 댓글의 변경을 확인하지 못했습니다.');
+    }
+  }
+  if (rerun) await postCompletion(gh,REPO,number,ref,rerun);
   return true;
 }
 

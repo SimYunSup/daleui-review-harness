@@ -78,6 +78,7 @@ function harness(opts: {
   critique?: (candidates: Candidate[]) => string;
 }) {
   const edits: {method: string; path: string; body: string}[] = [], inline: Review['comments'] = [], critiques: string[] = [];
+  const reactions:number[]=[];
   const posts: Review[] = [], conversation: string[] = [], ghCalls: string[] = [], calls: Call[] = [], reports: Record<string, unknown>[] = [];
   const exec: Exec = async (exe, args, input) => {
     if (exe === 'git') return git(args[1] ?? '.', ...args.slice(2));
@@ -89,10 +90,19 @@ function harness(opts: {
     }]);
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({headRefOid: opts.liveHead ?? opts.head, state: 'OPEN', isDraft: false});
     if (args[0] === 'issue') return JSON.stringify({title: 'Button 눌림 상태 누락', body: 'aria-pressed가 없다', labels: [{name: 'bug'}]});
+    if (args[0] === 'api' && args[1] === 'graphql' && input) {
+      const {pullRequestReviewId:id,body}=JSON.parse(input).variables.input;
+      edits.push({method:'graphql',path:id,body});
+      return JSON.stringify({data:{updatePullRequestReview:{pullRequestReview:{id,body}}}});
+    }
     if (args[0] === 'api' && args[1] === 'graphql') return (opts.threads ?? []).map(t => JSON.stringify(t)).join('\n');
-    if (args[2] === 'PUT' || args[2] === 'PATCH') {
+    if (args[2] === 'PATCH') {
       edits.push({method:args[2], path:args[3], body:JSON.parse(input!).body});
-      return '{}';
+      return args[3].split('/').at(-1)!;
+    }
+    if (args[2]==='POST' && args[3].endsWith('/reactions') && JSON.parse(input!).content==='eyes') {
+      reactions.push(Number(args[3].split('/').at(-2)));
+      return '';
     }
     if (args.includes('POST') && args.includes('repos/DaleStudy/daleui/pulls/7/comments')) {
       if (opts.rejectInline) throw Error('gh: diff line invalid (HTTP 422)');
@@ -102,11 +112,11 @@ function harness(opts: {
     if (args.includes('POST') && args.includes('repos/DaleStudy/daleui/pulls/7/reviews')) {
       if (opts.rejectInline) throw Error('gh: diff line invalid (HTTP 422)');
       posts.push(JSON.parse(input ?? '') as Review);
-      return '{}';
+      return String(800+posts.length);
     }
     if (args.includes('POST') && args.includes('repos/DaleStudy/daleui/issues/7/comments')) {
       conversation.push(JSON.parse(input ?? '').body);
-      return '{}';
+      return String(900+conversation.length);
     }
     if (args[0] === 'api' && args[1] === `repos/DaleStudy/daleui/commits/${opts.head}/status`) return JSON.stringify(opts.commitStatus ?? {});
     if (args[0] === 'api' && args[1] === '--paginate') {
@@ -142,7 +152,7 @@ function harness(opts: {
       return typeof result === 'string' ? {status:result, log:`${call.component ?? 'all'}@${rev.slice(0, 7)}`} : result;
     },
   });
-  return {exec, ctx, posts, conversation, ghCalls, calls, reports, edits, inline, critiques};
+  return {exec, ctx, posts, conversation, ghCalls, calls, reports, edits, inline, critiques, reactions};
 }
 
 const approved: Regression[] = [{component:'Button', id:'Button/pressed.test.tsx', source:'test("승인된 동작", () => {});'}];
@@ -232,11 +242,16 @@ test('반박 검증의 누락·중복·알 수 없는 키·빈 근거·잘못된
     }});
     expect(await review(h.ctx(state), h.exec)).toMatchObject({published:0});
     expect(h.reports[0]?.outcome).toBe('error');
-    expect(h.ghCalls.some(c => c.includes('--method'))).toBe(false);
+    expect(h.reactions).toEqual([41]);
+    expect(h.conversation).toEqual([]);
+    expect(h.posts).toEqual([]);
   }
   const valid = harness(opts);
   expect(await review(valid.ctx(state), valid.exec)).toMatchObject({findings:1, published:1});
   expect(valid.posts[0].body).toContain('<!-- daleui-harness:summary:41 -->');
+  expect(valid.conversation).toHaveLength(1);
+  expect(valid.conversation[0]).toContain('/pull/7#pullrequestreview-801');
+  expect(valid.conversation[0]).toContain('새 지적 1건');
 }, 30_000);
 
 test('첫 리뷰 본문에서 검사 누락·불완전·수정·재발을 추적하고 사람의 Resolve와 구별한다', async () => {
@@ -256,7 +271,7 @@ test('첫 리뷰 본문에서 검사 누락·불완전·수정·재발을 추적
     const current = harness({repo, head:next, publish:true,
       regressions:stage === 'missing' ? [] : stage === 'changed-test' ? [{...approved[0], source:'test("다른 계약", () => {});'}] : approved,
       prior:{
-        reviews:[{id:51, body, created:'2026-01-01T08:00:00Z', state:stage === 'dismissed' ? 'DISMISSED' : 'COMMENTED'}],
+        reviews:[{id:51, node:'first-review',body, created:'2026-01-01T08:00:00Z', state:stage === 'dismissed' ? 'DISMISSED' : 'COMMENTED'}],
         conversation:[{login:'author', body, created:'2026-01-01T07:00:00Z'}, {id:99, body:initial.body},
           {login:'author',id:++requestId,body:'@whatever-thinking-ai 리뷰'}],
         inline:[{body:initial.comments[0].body, review:51, node:'button-thread'}],
@@ -267,14 +282,17 @@ test('첫 리뷰 본문에서 검사 누락·불완전·수정·재발을 추적
     });
     // Even after state loss the previous verified result is recoverable from the bot summary.
     expect(await review(current.ctx(stage === 'reintroduced' ? {} : state), current.exec)).toMatchObject({findings:0, published:1});
-    expect(current.edits).toMatchObject([{method:'PUT', path:'repos/DaleStudy/daleui/pulls/7/reviews/51'}]);
+    expect(current.edits).toMatchObject([{method:'graphql', path:'first-review'}]);
     body = current.edits[0].body;
     expect(body).toContain(stage === 'dismissed' ? '리뷰 기각' : '스레드 Resolve 완료');
     expect(body).toContain(stage === 'dismissed' ? '**검사 실패 지속**' :
       stage === 'fixed' ? '**수정 확인**' : stage === 'reintroduced' ? '**재발**' : '**미검증**');
     expect(body.includes('LGTM')).toBe(stage === 'fixed');
     expect(current.critiques).toHaveLength(stage === 'reintroduced' ? 1 : 0);
-    expect(current.ghCalls.some(c => c.includes('POST') || c.includes('mutation'))).toBe(false);
+    expect(current.conversation).toHaveLength(1);
+    expect(current.conversation[0]).toContain('/pull/7#pullrequestreview-51');
+    expect(current.conversation[0]).not.toContain('LGTM');
+    expect(current.posts).toEqual([]);
   }
 }, 30_000);
 
@@ -297,8 +315,12 @@ test('첫 대화 요약만 갱신하고 새 인라인만 달며 오래된 멘션
   expect(h.edits).toMatchObject([{method:'PATCH', path:'repos/DaleStudy/daleui/issues/comments/20'}]);
   expect(h.edits[0].body).toContain('<!-- daleui-harness:summary:21 -->');
   expect(h.posts).toEqual([]);
-  expect(h.conversation).toEqual([]);
+  expect(h.reactions).toEqual([21]);
+  expect(h.conversation).toHaveLength(1);
+  expect(h.conversation[0]).toContain('/pull/7#issuecomment-20');
+  expect(h.conversation[0]).toContain('새 지적 1건');
   prior.conversation[0].body = h.edits[0].body;
+  prior.conversation.push({id:24,login:'whatever-thinking-ai',body:h.conversation[0]});
   const retry = harness({...opts, prior:{...prior, inline:[h.inline[0].body]}});
   expect(await review(retry.ctx({}), retry.exec)).toMatchObject({published:0, findings:0});
   expect(retry.ghCalls.some(c => c.includes('--method'))).toBe(false);
@@ -306,7 +328,9 @@ test('첫 대화 요약만 갱신하고 새 인라인만 달며 오래된 멘션
   const moved = harness({...opts, liveHead:'a'.repeat(40)});
   expect(await review(moved.ctx({}), moved.exec)).toMatchObject({published:0});
   expect(moved.reports.at(-1)?.outcome).toBe('unstable');
-  expect(moved.ghCalls.some(c => c.includes('--method'))).toBe(false);
+  expect(moved.reactions).toEqual([23]);
+  expect(moved.conversation).toEqual([]);
+  expect(moved.edits).toEqual([]);
 });
 
 test('다른 컴포넌트·전체 테스트가 통과해도 누락된 컴포넌트와 생성 불가 프로브는 미검증으로 남기며 반복하지 않는다', async () => {
@@ -421,8 +445,13 @@ test('지적 없이 끝난 PR도 새 커밋과 읽기 모드 전환으로 재리
   expect(requested.edits).toMatchObject([{method:'PATCH',path:'repos/DaleStudy/daleui/issues/comments/24'}]);
   expect(requested.edits[0].body).toContain(`head \`${next.slice(0,7)}\``);
   expect(requested.edits[0].body).toContain('LGTM');
-  expect(requested.conversation).toEqual([]);
+  expect(requested.reactions).toEqual([25]);
+  expect(requested.conversation).toHaveLength(1);
+  expect(requested.conversation[0]).toContain('새로 남길 지적이 없습니다.');
+  expect(requested.conversation[0]).toContain('/pull/7#issuecomment-24');
+  expect(requested.conversation[0]).toContain('/pull/7#issuecomment-25');
   expect(await review(requested.ctx(state),requested.exec)).toMatchObject({reviewed:0,published:0});
+  expect(requested.conversation).toHaveLength(1);
 },30_000);
 
 test('로컬 상태가 없어도 이전 커밋의 봇 요약이 있으면 검사와 게시를 모두 생략한다',async()=>{
@@ -571,11 +600,45 @@ test('다른 계정은 게시하지 않고 새 대화 멘션만 같은 head를 �
   expect(h.edits[0].body).toContain('LGTM');
   expect(await review(h.ctx(state),exec)).toMatchObject({reviewed:0,published:0});
   summary.body = h.edits[0].body;
+  messages.push({id:8,login:'whatever-thinking-ai',body:h.conversation[1]});
   expect(await review(h.ctx({}),exec)).toMatchObject({published:0});
   messages.push({id:7,login:'author',body:'@whatever-thinking-ai'});
   expect(await review(h.ctx(state),exec)).toMatchObject({reviewed:1,published:1});
   expect(h.edits[1]).toMatchObject({method:'PATCH', path:'repos/DaleStudy/daleui/issues/comments/5'});
-  expect(h.conversation).toHaveLength(1);
+  expect(h.reactions).toEqual([6,7]);
+  expect(h.conversation).toHaveLength(3);
+  expect(h.conversation[1]).toContain('review-complete:6');
+  expect(h.conversation[2]).toContain('review-complete:7');
+});
+
+test('코드 리뷰 완료 게시 실패는 기존 검증·요약을 재실행하지 않고 해당 요청 알림만 복구한다',async()=>{
+  const {repo,head}=fixture();
+  const comments=[
+    {id:19,login:'whatever-thinking-ai',body:'<!-- daleui-harness:summary:0 -->'},
+    {id:20,login:'author',body:'@whatever-thinking-ai 리뷰'},
+    {id:21,login:'author',body:'<!-- daleui-harness:review-complete:20 -->'},
+  ];
+  const opts={repo,head,publish:true,prior:{conversation:comments},decide:():Status=>'pass'};
+  const first=harness(opts);
+  const state={};
+  await review(first.ctx(state),async(exe,args,input)=>{
+    if(args[2]==='POST' && args[3].endsWith('/issues/7/comments')) throw Error('notification failed');
+    return first.exec(exe,args,input);
+  });
+  expect(first.reports.at(-1)?.error).toContain('notification failed');
+  comments[0].body=first.edits[0].body;
+  const retry=harness(opts);
+  await review(retry.ctx(state),retry.exec);
+  expect(retry.calls).toHaveLength(0);
+  expect(retry.edits).toHaveLength(0);
+  expect(retry.conversation).toHaveLength(1);
+  expect(retry.conversation[0]).toContain('/pull/7#issuecomment-19');
+  expect(retry.conversation[0]).toContain('review-complete:20');
+  comments.push({id:22,login:'whatever-thinking-ai',body:retry.conversation[0]});
+  const restart=harness(opts);
+  await review(restart.ctx({}),restart.exec);
+  expect(restart.conversation).toEqual([]);
+  expect(restart.reactions).toEqual([]);
 });
 
 test('변경 파일로 PR 유형을 여러 개 분류한다', () => {

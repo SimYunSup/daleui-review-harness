@@ -2,6 +2,25 @@ import {expect,test} from 'bun:test';
 import {reviewDocs} from './docs-review';
 import {trackThreads} from './docs-lifecycle';
 
+function notifications() {
+  const reactions = new Set<number>();
+  const comments:string[]=[];
+  function record(args:string[],input?:string) {
+    if(args[2]!=='POST') return;
+    const path=args[3];
+    const reaction=/^repos\/DaleStudy\/daleui\.com\/issues\/comments\/(\d+)\/reactions$/.exec(path);
+    if (reaction && JSON.parse(input!).content==='eyes') {
+      reactions.add(Number(reaction[1]));
+      return '';
+    }
+    if (/^repos\/DaleStudy\/daleui\.com\/issues\/\d+\/comments$/.test(path)) {
+      comments.push(JSON.parse(input!).body);
+      return String(500+comments.length);
+    }
+  }
+  return {reactions,comments,record};
+}
+
 async function confirmFindings(prompt:string) {
   const {candidates}=JSON.parse(prompt.split('\n').at(-1)!);
   return JSON.stringify(candidates.map(({id}:{id:string})=>({id,verdict:'keep',objection:'원문도 검토',reason:'문맥상 수정이 필요합니다.'})));
@@ -113,8 +132,11 @@ test('backfills reviewed heads, deduplicates after a lost receipt, and reruns on
   const ctx={state:{guidance:'old',heads:{2:head}},report:(r:Record<string,unknown>)=>reports.push(r)};
   const reviews:{commit_id:string;event:string;body:string;user:{login:string};comments:{path:string;line:number;side:string;body:string}[]}[]=[];
   const comments:{id:number;body:string;author_association:string;user:{login:string;type:string}}[]=[];
+  const events=notifications();
   let current=head, login=reviewer, loseReceipt=true, edits=0;
   const query=async(args:string[],input?:string)=>{
+    const notice=events.record(args,input);
+    if(notice!==undefined)return notice;
     if(args[1]==='list')return JSON.stringify([{number:2,headRefOid:head,author:{login:'editor'}}]);
     if(args[1]==='view')return current;
     if(args[1]==='user')return login;
@@ -156,16 +178,24 @@ test('backfills reviewed heads, deduplicates after a lost receipt, and reruns on
   await reviewDocs(publish,query,edit);
   expect(edits).toBe(2);
 
+  expect(events.reactions.size).toBe(0);
+  expect(events.comments).toEqual([]);
   comments.push({id:5,body:`@${reviewer} 리뷰`,author_association:'COLLABORATOR',user:{login:'editor',type:'User'}});
   current='different';
   await reviewDocs(publish,query,edit);
   expect(reviews).toHaveLength(1);
+  expect([...events.reactions]).toEqual([5]);
+  expect(events.comments).toEqual([]);
   current=head;
   await reviewDocs(publish,query,edit);
   await reviewDocs(publish,query,edit);
   expect(reviews).toHaveLength(2);
   expect(reviews[1].body).toContain('docs-review:inline:5');
   expect(reviews[1].comments[0]).toMatchObject({path:'guide.md',line:11,side:'RIGHT'});
+  expect(events.comments).toHaveLength(1);
+  expect(events.comments[0]).toContain('새 지적 1건');
+  expect(events.comments[0]).toContain('/pull/2#issuecomment-5');
+  expect(events.comments[0]).toContain('/pull/2#pullrequestreview-1');
   expect(edits).toBe(4);
 
   login='wrong-account';
@@ -177,7 +207,10 @@ test('새 커밋과 상태 유실 후에도 문서 자동 리뷰는 PR당 한 �
   const reviewer='whatever-thinking-ai';
   const reviews:{commit_id:string;body:string;user:{login:string}}[]=[];
   let head='code', requested=false, edits=0;
+  const events=notifications();
   const query=async(args:string[],input?:string)=>{
+    const notice=events.record(args,input);
+    if(notice!==undefined)return notice;
     if(args[1]==='list')return JSON.stringify([{number:7,headRefOid:head,author:{login:'editor'}}]);
     if(args[1]==='view')return head;
     if(args[1]==='user')return reviewer;
@@ -209,6 +242,8 @@ test('새 커밋과 상태 유실 후에도 문서 자동 리뷰는 PR당 한 �
   await scan({});
   expect(edits).toBe(2);
   expect(reviews.map(r=>r.commit_id)).toEqual(['first','next']);
+  expect(events.comments).toHaveLength(1);
+  expect(events.comments[0]).toContain('새로 남길 지적이 없습니다.');
 });
 
 test('재리뷰는 해결된 논의와 답글을 파일별로 참고하고 기존 제안의 반복과 번복을 차단한다',async()=>{
@@ -221,7 +256,10 @@ test('재리뷰는 해결된 논의와 답글을 파일별로 참고하고 기�
   const reports:Record<string,unknown>[]=[];
   const ctx={state:{},publish:true,critic:confirmFindings,report:(r:Record<string,unknown>)=>reports.push(r)};
   let unavailable=true;
+  const events=notifications();
   const query=async(args:string[],input?:string)=>{
+    const notice=events.record(args,input);
+    if(notice!==undefined)return notice;
     const path=args.at(-1)!;
     if(args[1]==='list')return JSON.stringify([{number:7,headRefOid:'b',author:{login:'editor'}}]);
     if(args[1]==='view')return 'b';
@@ -294,7 +332,10 @@ test('근거가 있는 오류만 P1에 남기고 문체는 P3 요약으로 묶�
   const reviewer='whatever-thinking-ai';
   const reviews:{body:string;comments:{body:string}[];user:{login:string}}[]=[];
   const patch='@@ -1,2 +1,4 @@\n-삭제한 설명입니다.\n 기본값은 `false`입니다.\n+기본값은 `true`입니다.\n+버튼을 누르세요.\n+상태를 봅니다.';
+  const events=notifications();
   const query=async(args:string[],input?:string)=>{
+    const notice=events.record(args,input);
+    if(notice!==undefined)return notice;
     const path=args.at(-1)!;
     if(args[1]==='list')return JSON.stringify([{number:8,headRefOid:'a',author:{login:'editor'}}]);
     if(args[1]==='view')return 'a';
@@ -374,7 +415,7 @@ test('버전별 구현과 대조한 후보도 반박 결과가 불완전하면 �
   expect(reports.at(-1)).toMatchObject({checked:['Switch@1.5.0'],rejected:1,style:1});
 });
 
-test('첫 봇 리뷰만 편집하고 Resolve와 수정을 구분하며 재발해도 새 댓글을 자동으로 달지 않는다',async()=>{
+test('수동 요청에만 완료 댓글을 남기고 이후 스레드 추적은 첫 리뷰만 갱신한다',async()=>{
   const user={login:'whatever-thinking-ai'},writer={login:'writer',type:'User'};
   const reviews=[{id:1,user:writer,body:'<!-- daleui-harness:docs-review:inline:0 -->'},
     {id:2,node_id:'first',user,body:'과거 요약\n<!-- daleui-harness:docs-review:inline:0 -->'},
@@ -384,7 +425,10 @@ test('첫 봇 리뷰만 편집하고 Resolve와 수정을 구분하며 재발해
   const delivery={request:0,checkedAt:0},state={docsDeliveries:{4:delivery}};
   let text='기존 문장',head='a',calls=0;
   const writes:string[]=[],errors:unknown[]=[];
+  const events=notifications();
   const query=async(args:string[],input?:string)=>{
+    const notice=events.record(args,input);
+    if(notice!==undefined)return notice;
     if(args[1]==='list')return JSON.stringify([{number:4,headRefOid:head,author:writer}]);
     if(args[1]==='user')return user.login;
     if(args[1]==='view')return head;
@@ -420,6 +464,8 @@ test('첫 봇 리뷰만 편집하고 Resolve와 수정을 구분하며 재발해
   expect(reviews[1].body).toContain('Resolve conversation');
   expect(errors).toEqual([]);
   expect(writes).toEqual(Array(5).fill('first'));
+  expect(events.comments).toHaveLength(1);
+  expect(events.comments[0]).toContain('/pull/4#pullrequestreview-2');
   expect(reviews[2].body).toContain('두 번째 요약');
   expect(calls).toBe(1);
 });
@@ -431,7 +477,10 @@ test('추가 설명과 불일치 응답은 재리뷰를 소비하지 않고 원�
   const reports:Record<string,unknown>[]=[];
   const ctx={state:{docsDeliveries:{279:delivery}},publish:true,report:(r:Record<string,unknown>)=>reports.push(r)};
   let output='```json\n[]\n```\n다른 내용', writes=0;
+  const events=notifications();
   const query=async(args:string[],input?:string)=>{
+    const notice=events.record(args,input);
+    if(notice!==undefined)return notice;
     if(args[1]==='list')return JSON.stringify([{number:279,headRefOid:'head',author:{login:'writer'}}]);
     if(args[1]==='view')return 'head';
     if(args[1]==='user')return user.login;
@@ -457,11 +506,68 @@ test('추가 설명과 불일치 응답은 재리뷰를 소비하지 않고 원�
   await scan();
   expect(delivery.request).toBe(0);
   expect(reports.at(-1)?.error).toContain('변경을 확인하지 못했습니다');
+  expect(events.comments).toEqual([]);
+  expect([...events.reactions]).toEqual([8216048613]);
   await scan();
   await scan();
   expect(delivery.request).toBe(8216048613);
   expect(prior.body).toContain('docs-review:inline:8216048613');
   expect(writes).toBe(2);
+});
+
+test('종합 리뷰가 저장된 뒤 완료 댓글만 실패하면 모델을 다시 호출하지 않고 복구한다',async()=>{
+  const user={login:'whatever-thinking-ai',type:'User'};
+  const writer={login:'writer',type:'User'};
+  const prior={id:90,node_id:'node',user,body:'첫 리뷰\n<!-- daleui-harness:docs-review:inline:0 -->'};
+  const comments=[
+    {id:11,user:writer,author_association:'MEMBER',body:'@whatever-thinking-ai 리뷰'},
+    {id:12,user:writer,author_association:'MEMBER',body:'@whatever-thinking-ai review'},
+    {id:13,user:writer,author_association:'MEMBER',body:'<!-- daleui-harness:review-complete:12 -->'},
+  ];
+  const actions:string[]=[];
+  let fail=true, scans=0;
+  const query=async(args:string[],input?:string)=>{
+    if(args[1]==='list')return JSON.stringify([{number:9,headRefOid:'abcdef123',author:writer}]);
+    if(args[1]==='user')return user.login;
+    if(args[1]==='view')return 'abcdef123';
+    if(args[1]==='graphql' && input){
+      prior.body=JSON.parse(input).variables.input.body;
+      actions.push('summary');
+      return JSON.stringify({data:{updatePullRequestReview:{pullRequestReview:{id:'node',body:prior.body}}}});
+    }
+    if(args[1]==='graphql')return JSON.stringify([{data:{repository:{pullRequest:{reviewThreads:{nodes:[]}}}}}]);
+    if(args[2]==='POST'){
+      if(args[3].endsWith('/reactions')){actions.push(`eyes:${args[3].split('/').at(-2)}`);return '';}
+      if(args[3]!=='repos/DaleStudy/daleui.com/issues/9/comments')throw Error('unexpected review');
+      if(fail){fail=false;throw Error('not posted');}
+      comments.push({id:14,user,author_association:'NONE',body:JSON.parse(input!).body});
+      actions.push('completion');
+      throw Error('response lost');
+    }
+    const path=args.at(-1)!;
+    if(path.includes('/issues/9/comments?'))return JSON.stringify([comments]);
+    if(path.includes('/reviews?'))return JSON.stringify([[prior]]);
+    if(path.includes('/files?'))return JSON.stringify([[{filename:'guide.md',patch:'+설명입니다.'}]]);
+    throw Error('unexpected request');
+  };
+  const reports:Record<string,unknown>[]=[];
+  const run=(state:Record<string,unknown>)=>reviewDocs({state,publish:true,report:r=>reports.push(r)},query,async()=>{
+    scans++; actions.push('model'); return '[]';
+  });
+  const state={};
+  await run(state);
+  expect(reports.at(-1)?.error).toContain('not posted');
+  await run(state);
+  expect(reports.at(-1)?.error).toContain('response lost');
+  await run({});
+  await run(state);
+  expect(scans).toBe(1);
+  expect(actions).toEqual(['eyes:11','eyes:12','model','summary','completion']);
+  expect(comments.at(-1)?.body).toContain('AI 재리뷰 완료');
+  expect(comments.at(-1)?.body).toContain('`abcdef1`');
+  expect(comments.at(-1)?.body).toContain('새로 남길 지적이 없습니다.');
+  expect(comments.at(-1)?.body).toContain('/pull/9#pullrequestreview-90');
+  expect(comments.at(-1)?.body).toContain('<!-- daleui-harness:review-complete:12 -->');
 });
 
 test('이전 코드로 밀린 스레드를 수정으로 간주하지 않고 사람이 다시 열면 표시한다',()=>{
