@@ -15,13 +15,15 @@
 <a id="workflow" name="workflow"></a>
 ## 리뷰 과정
 
-![코드와 문서의 근거를 확인한 뒤 기존 논의와 반례를 검토하고 새 지적만 게시합니다.](docs/workflow.svg)
+![코드와 문서의 근거를 확인한 뒤 기존 논의와 반례를 검토하고 결과를 요약합니다.](docs/workflow.svg)
 
 | 등급 | 코드 PR | 문서 PR |
 | --- | --- | --- |
 | ![P1](https://img.shields.io/badge/P1-orange?style=flat) | 공개 동작·패키지 계약 위반 | 구현이나 명세와 다른 설명 |
 | ![P2](https://img.shields.io/badge/P2-yellow?style=flat) | 잘못된 문서 링크 | 사용법을 오해할 수 있는 설명 |
 | ![P3](https://img.shields.io/badge/P3-blue?style=flat) | — | 종합 리뷰에 모아 둔 문체·어휘 제안 |
+
+코드 PR에는 지적이 없어도 결과를 남깁니다. **LGTM**은 실행한 자동 검사 범위에서 문제가 없다는 뜻이며, 사람의 승인이나 시안 비교를 대신하지 않습니다. 실패하거나 확인하지 못한 항목이 있으면 LGTM 대신 검사 상태를 표시합니다.
 
 코드와 문서 모두 **자동 리뷰는 PR당 한 번**입니다. 새 커밋을 올려도 다시 시작하지 않습니다. 재검토하려면 PR 대화에 `@whatever-thinking-ai 리뷰`만 새 댓글로 남겨 주세요.
 

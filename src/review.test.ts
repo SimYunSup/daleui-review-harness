@@ -194,8 +194,10 @@ test('재현 가능한 회귀는 COMMENT 리뷰 하나와 변경 라인 코멘�
   expect(h.calls).toHaveLength(runs);
 
   const again = harness({repo, head, publish: true, issues: [12], prior: {inline: [posted!.comments[0]!.body]}, decide, regressions:approved});
-  expect(await review(again.ctx({}), again.exec)).toMatchObject({findings: 0, published: 0});
+  expect(await review(again.ctx({}), again.exec)).toMatchObject({findings: 0, published: 1});
   expect(again.posts).toHaveLength(0);
+  expect(again.conversation[0]).toContain('검사 실패 지속');
+  expect(again.conversation[0]).not.toContain('LGTM');
 });
 
 test('반박 검증은 등록 검사·변경점·양쪽 실행 근거와 이전 논의를 보고 명시적으로 확인한 지적만 게시한다', async () => {
@@ -270,6 +272,7 @@ test('첫 리뷰 본문에서 검사 누락·불완전·수정·재발을 추적
     expect(body).toContain(stage === 'dismissed' ? '리뷰 기각' : '스레드 Resolve 완료');
     expect(body).toContain(stage === 'dismissed' ? '**검사 실패 지속**' :
       stage === 'fixed' ? '**수정 확인**' : stage === 'reintroduced' ? '**재발**' : '**미검증**');
+    expect(body.includes('LGTM')).toBe(stage === 'fixed');
     expect(current.critiques).toHaveLength(stage === 'reintroduced' ? 1 : 0);
     expect(current.ghCalls.some(c => c.includes('POST') || c.includes('mutation'))).toBe(false);
   }
@@ -326,16 +329,21 @@ test('다른 컴포넌트·전체 테스트가 통과해도 누락된 컴포넌�
     {component:'Chip', status:'pass', checks:[{basis:'reference', head:'pass'}]},
     {component:'Hint', status:'unverified', reason:'no-check', checks:[]},
   ]}]);
-  expect(h.reports.at(-1)).toMatchObject({outcome:'unverified', checks:[{id:'existing:all'}, {component:'Chip'}]});
-  expect(h.conversation).toEqual([]);
+  expect(h.reports.at(-1)).toMatchObject({outcome:'published', checks:[{id:'existing:all'}, {component:'Chip'}]});
+  expect(h.conversation).toHaveLength(1);
+  expect(h.conversation[0]).not.toContain('LGTM');
   expect(h.posts).toEqual([]);
   expect(await review(ctx, h.exec)).toMatchObject({reviewed:0, skipped:1});
-  const mention: Exec = async (exe, args, input) => args[2]?.endsWith('issues/7/comments?per_page=100')
-    ? JSON.stringify({id:42, login:'author', type:'User', body:'@whatever-thinking-ai'}) : h.exec(exe, args, input);
-  expect(await review(ctx, mention)).toMatchObject({reviewed:1, published:1, findings:0});
   expect(h.conversation[0]).toContain('`Hint` · 미검증');
   expect(h.conversation[0]).toContain('`Chip` · 통과 (참고: head 통과)');
   expect(h.conversation[0]).toContain('`Badge` · 미검증');
+  const mention: Exec = async (exe, args, input) => args[2]?.endsWith('issues/7/comments?per_page=100')
+    ? [JSON.stringify({id:41, login:'whatever-thinking-ai', type:'User', body:h.conversation[0]}),
+       JSON.stringify({id:42, login:'author', type:'User', body:'@whatever-thinking-ai'})].join('\n')
+    : h.exec(exe, args, input);
+  expect(await review(ctx, mention)).toMatchObject({reviewed:1, published:1, findings:0});
+  expect(h.edits[0].body).toContain('`Hint` · 미검증');
+  expect(h.edits[0].body).not.toContain('LGTM');
   expect(await review(ctx, mention)).toMatchObject({reviewed:0});
 });
 
@@ -362,7 +370,7 @@ test('연결 이슈마다 식별자가 일치하는 변경만 재현하고 모�
     return `import {${name}} from \"./${name}\";\ntest('선택', () => expect(render(<${name}/>).getByRole('option')).toHaveAttribute('aria-selected'));`;
   };
   const summary = await review(ctx, exec);
-  expect(summary).toMatchObject({findings:0, published:0, coverage:[{incomplete:true, issues:[
+  expect(summary).toMatchObject({findings:0, published:1, coverage:[{incomplete:true, issues:[
     {issue:21, component:'ChipGroup', status:'pass'},
     {issue:22, component:'Chip', status:'pass'},
     {issue:23, status:'unverified', reason:'ambiguous-target'},
@@ -375,7 +383,9 @@ test('연결 이슈마다 식별자가 일치하는 변경만 재현하고 모�
   expect(h.calls.map(c => [c.component,c.rev])).toEqual([
     ['ChipGroup',head], ['ChipGroup',base], ['ChipGroup',base], ['Chip',head], ['Chip',base], ['Chip',base],
   ]);
-  expect(h.reports.at(-1)).toMatchObject({outcome:'unverified', checks:[
+  expect(h.conversation[0]).toContain('대상 여러 개');
+  expect(h.conversation[0]).not.toContain('LGTM');
+  expect(h.reports.at(-1)).toMatchObject({outcome:'published', checks:[
     {id:'repro:21', basis:'reference', observations:[[]], baseObservations:[observed, observed]},
     {id:'repro:22', basis:'reference'},
   ]});
@@ -386,7 +396,16 @@ test('지적 없이 끝난 PR도 새 커밋과 읽기 모드 전환으로 재리
   const state={};
   const opts={repo,head,publish:true,decide:():Status=>'pass'};
   const first=harness(opts);
-  expect(await review(first.ctx(state),first.exec)).toMatchObject({reviewed:1,published:0});
+  expect(await review(first.ctx(state),first.exec)).toMatchObject({reviewed:1,findings:0,published:1});
+  expect(first.posts).toEqual([]);
+  expect(first.conversation).toHaveLength(1);
+  const [body] = first.conversation;
+  expect(body).toContain('LGTM');
+  expect(body).toContain('`Button`의 화면이 시안과 일치하는지는 직접 확인');
+  expect(body).toContain('<!-- daleui-harness:summary:0 -->');
+  expect(body).not.toContain('Resolve conversation');
+  const recovered=harness({...opts,prior:{conversation:[body]}});
+  expect(await review(recovered.ctx({}),recovered.exec)).toMatchObject({reviewed:0,published:0});
   git(origin,'checkout','-q','pr');
   put(origin,{'src/components/Button/Button.tsx':'export const Button = () => null;\n'});
   git(origin,'commit','-qam','next');
@@ -397,8 +416,12 @@ test('지적 없이 끝난 PR도 새 커밋과 읽기 모드 전환으로 재리
   expect(later.calls).toHaveLength(0);
   expect(await review({...later.ctx(state),publish:false},later.exec)).toMatchObject({reviewed:1});
   expect(await review(later.ctx(state),later.exec)).toMatchObject({reviewed:0});
-  const requested=harness({...opts,head:next,prior:{conversation:[{id:25,login:'author',body:'@whatever-thinking-ai 리뷰'}]}});
+  const requested=harness({...opts,head:next,prior:{conversation:[{id:24,body},{id:25,login:'author',body:'@whatever-thinking-ai 리뷰'}]}});
   expect(await review(requested.ctx(state),requested.exec)).toMatchObject({reviewed:1,published:1});
+  expect(requested.edits).toMatchObject([{method:'PATCH',path:'repos/DaleStudy/daleui/issues/comments/24'}]);
+  expect(requested.edits[0].body).toContain(`head \`${next.slice(0,7)}\``);
+  expect(requested.edits[0].body).toContain('LGTM');
+  expect(requested.conversation).toEqual([]);
   expect(await review(requested.ctx(state),requested.exec)).toMatchObject({reviewed:0,published:0});
 },30_000);
 
@@ -416,13 +439,31 @@ test('실행이 계속 깨져도 같은 head는 한 번만 자동 재시도한�
   const {repo, head} = fixture({'src/components/Chip/Chip.tsx':'export const Chip = () => 1;', 'src/components/Chip/Chip.test.tsx':'test("칩", () => {});'});
   const h = harness({repo, head, publish:true, decide:() => 'error'});
   const ctx = h.ctx({});
-  expect(await review(ctx, h.exec)).toMatchObject({reviewed:1, coverage:[{incomplete:true, components:[{component:'Chip', status:'unverified', reason:'execution'}]}]});
+  expect(await review(ctx, h.exec)).toMatchObject({reviewed:1, published:0, coverage:[{incomplete:true, components:[{component:'Chip', status:'unverified', reason:'execution'}]}]});
+  expect(h.conversation).toEqual([]);
   const moved=harness({repo,head:'a'.repeat(40),publish:true,decide:()=> 'pass'});
   expect(await review(moved.ctx(structuredClone(ctx.state)),moved.exec)).toMatchObject({reviewed:0,published:0,skipped:1});
   expect(moved.reports).toEqual([]);
-  expect(await review(ctx, h.exec)).toMatchObject({reviewed:1});
+  expect(await review(ctx, h.exec)).toMatchObject({reviewed:1,published:1});
   expect(await review(ctx, h.exec)).toMatchObject({reviewed:0});
   expect(h.posts).toEqual([]);
+  expect(h.conversation).toHaveLength(1);
+  expect(h.conversation[0]).toContain('실행 오류');
+  expect(h.conversation[0]).not.toContain('LGTM');
+});
+
+test('첫 실행 오류가 재시도에서 해소되면 최신 head에만 LGTM을 한 번 게시한다', async () => {
+  const {repo, head} = fixture({'README.md':'# 컴포넌트\n'});
+  const state = {};
+  const h = harness({repo, head, publish:true, decide:(_, attempt) => attempt ? 'pass' : 'error'});
+  expect(await review(h.ctx(state), h.exec)).toMatchObject({published:0});
+  const moved = harness({repo, head, publish:true, liveHead:'a'.repeat(40), decide:() => 'pass'});
+  expect(await review(moved.ctx(state), moved.exec)).toMatchObject({published:0});
+  expect(moved.conversation).toEqual([]);
+  expect(await review(h.ctx(state), h.exec)).toMatchObject({published:1});
+  expect(await review(h.ctx(state), h.exec)).toMatchObject({reviewed:0});
+  expect(h.conversation).toHaveLength(1);
+  expect(h.conversation[0]).toContain('LGTM');
 });
 
 test('라인이 없는 지적만 개별 PR 대화 코멘트로 게시한다', async () => {
@@ -483,8 +524,10 @@ test('원인이 달라지는 실패와 모델이 만든 이슈 재현은 게시�
   expect(h.posts).toHaveLength(0);
 
   const preexisting = harness({repo, head, publish: true, regressions:approved, decide: call => call.component === 'Button' ? 'fail' : 'pass'});
-  expect(await review(preexisting.ctx({}), preexisting.exec)).toMatchObject({findings: 0, published: 0});
+  expect(await review(preexisting.ctx({}), preexisting.exec)).toMatchObject({findings: 0, published: 1});
   expect(preexisting.posts).toHaveLength(0);
+  expect(preexisting.conversation[0]).toContain('실패한 검사');
+  expect(preexisting.conversation[0]).not.toContain('LGTM');
 });
 
 test('publish가 없거나 head가 바뀌면 쓰기 요청을 보내지 않고, 바뀐 head는 다음 실행에서 다시 검사한다', async () => {
@@ -519,17 +562,19 @@ test('다른 계정은 게시하지 않고 새 대화 멘션만 같은 head를 �
   const exec:Exec=async(exe,args,input)=>args[2]?.endsWith('issues/7/comments?per_page=100')
     ? messages.map(m=>JSON.stringify({...m, type:'User'})).join('\n') : h.exec(exe,args,input);
   await review(h.ctx(state),exec);
-  expect(h.conversation).toEqual([]);
-  messages.push({id:5,login:'SimYunSup',body:'@Whatever-Thinking-AI 리뷰'});
+  expect(h.conversation[0]).toContain('AI 리뷰');
+  expect(h.conversation[0]).toContain('<!-- daleui-harness:summary:0 -->');
+  const summary = {id:5,login:'whatever-thinking-ai',body:h.conversation[0]};
+  messages.push(summary, {id:6,login:'SimYunSup',body:'@Whatever-Thinking-AI 리뷰'});
   expect(await review(h.ctx(state),exec)).toMatchObject({reviewed:1,published:1,findings:0});
-  expect(h.conversation[0]).toContain('AI 재리뷰');
-  expect(h.conversation[0]).toContain('새로 게시할 검증된 지적이 없습니다');
+  expect(h.edits[0].body).toContain('AI 재리뷰');
+  expect(h.edits[0].body).toContain('LGTM');
   expect(await review(h.ctx(state),exec)).toMatchObject({reviewed:0,published:0});
-  messages.push({id:6,login:'whatever-thinking-ai',body:h.conversation[0]});
+  summary.body = h.edits[0].body;
   expect(await review(h.ctx({}),exec)).toMatchObject({published:0});
   messages.push({id:7,login:'author',body:'@whatever-thinking-ai'});
   expect(await review(h.ctx(state),exec)).toMatchObject({reviewed:1,published:1});
-  expect(h.edits).toMatchObject([{method:'PATCH', path:'repos/DaleStudy/daleui/issues/comments/6'}]);
+  expect(h.edits[1]).toMatchObject({method:'PATCH', path:'repos/DaleStudy/daleui/issues/comments/5'});
   expect(h.conversation).toHaveLength(1);
 });
 
@@ -553,7 +598,9 @@ test('스토리만 바뀌어도 작업 트리가 아닌 PR 커밋의 캔버스·
     sha:base, statuses:[{context:'Storybook Publish', state:'success', target_url:'https://675790d317ba346348aa3490-abc.chromatic.com/'}],
   }});
   await review(h.ctx({}), h.exec);
-  expect(h.reports.at(-1)).toMatchObject({outcome:'needs-human', checks:[], findings:[], componentEvidence:[{
+  expect(h.conversation[0]).toContain('적용할 자동 검사가 없습니다');
+  expect(h.conversation[0]).not.toContain('LGTM');
+  expect(h.reports.at(-1)).toMatchObject({outcome:'published', checks:[], findings:[], componentEvidence:[{
     component:'Button', commit:head, packageVersion:'1.0.0', releaseTag:{name:'v1.0.0', status:'different-commit', commit:base},
     story:{source:{path, blob:git(origin, 'rev-parse', `${head}:${path}`)}, designLinkTarget:{nodeId:'4126:32397'}},
     storybook:{commit:head, status:'candidate-unverified', url:`https://${head.slice(0,7)}--675790d317ba346348aa3490.chromatic.com/`},
@@ -604,8 +651,10 @@ test('PR 테스트 실패와 러너 의존성이 바뀐 승인 검사 실패는 
     'package.json':'{"name":"daleui","version":"1.0.0","devDependencies":{"vitest":"4.1.12"}}',
   });
   const h = harness({repo, head, publish:true, regressions:approved, decide:call => call.rev === head ? 'fail' : 'pass'});
-  expect(await review(h.ctx({}), h.exec)).toMatchObject({findings:0, published:0});
-  expect(h.reports.at(-1)).toMatchObject({outcome:'needs-human', checks:[
+  expect(await review(h.ctx({}), h.exec)).toMatchObject({findings:0, published:1});
+  expect(h.conversation[0]).toContain('실패한 검사');
+  expect(h.conversation[0]).not.toContain('LGTM');
+  expect(h.reports.at(-1)).toMatchObject({outcome:'published', checks:[
     {id:'pr-tests:src/components/Button/Button.test.tsx', basis:'reference', head:'fail'},
     {id:'regression:Button/pressed.test.tsx', basis:'reference', head:'fail', base:'pass'},
     {id:'existing:all', basis:'reference', head:'fail'},
@@ -629,10 +678,11 @@ test.skipIf(process.env.DALEUI_DOCKER_SMOKE !== '1')('테스트 없는 신규 �
     });
     test("틀린 레이블을 거절한다", () => { expect(label).toBe("Wrong"); });`;
   ctx.run = (rev, options) => { revs.push(rev); return run(repo, rev, options); };
-  expect(await review(ctx, h.exec)).toMatchObject({findings:0, published:0});
+  expect(await review(ctx, h.exec)).toMatchObject({findings:0, published:1});
+  expect(h.conversation[0]).not.toContain('LGTM');
   expect(revs).toEqual([head, head]);
   const report = h.reports.at(-1);
-  expect(report).toMatchObject({outcome:'needs-human', checks:[{id:'component:Chip', basis:'reference', head:'fail'}]});
+  expect(report).toMatchObject({outcome:'published', checks:[{id:'component:Chip', basis:'reference', head:'fail'}]});
   const checks = report?.checks as {evidence:string[]}[];
   for (const log of checks[0]!.evidence) {
     expect(log).toContain('1 of 2 test(s) failed');

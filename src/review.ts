@@ -55,7 +55,10 @@ interface Discussion {
   summary?: {kind: 'review' | 'conversation'; comment: Comment};
 }
 interface Verdict {key: string; verdict: 'affirm' | 'suppress'; counterargument: string; reason: string}
-interface Publication {findings: Finding[]; coverage: Coverage; duplicates: number; lifecycle: Tracked[]}
+interface Publication {
+  findings: Finding[]; coverage: Coverage; duplicates: number; lifecycle: Tracked[];
+  checks: CheckReport[]; componentEvidence: {component: string}[];
+}
 interface CheckEvidence {report: CheckReport; scope: string; source?: string}
 const reviewer = 'whatever-thinking-ai';
 const summaryMark = 'daleui-harness:summary:';
@@ -80,8 +83,8 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
   const gh = (args: string[], input?: string) => exec('gh', args, input);
   const store = ctx.state as {prs?: Record<string, PrState>; reviewedPRs?: Record<string,number>};
   const saved = (store.prs ??= {});
-  // PR numbers never change. Keep the last answered request even for clean reviews
-  // without a GitHub summary, including across draft, reopen and read-only scans.
+  // Keep answered requests across drafts, reopens and read-only scans, including
+  // reviews completed before the harness posted zero-finding summaries.
   const completed = (store.reviewedPRs ??= {});
   for (const [number,pr] of Object.entries(saved)) {
     if (pr.publish && !pr.retry) completed[number] ??= pr.mention ?? 0;
@@ -146,7 +149,11 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
       summary.coverage.push({pr: pr.number, ...result.coverage});
       const needsHuman = result.componentEvidence.length || result.checks.some(c => c.head === 'fail');
       let outcome = result.findings.length ? 'dry-run' : result.coverage.incomplete ? 'unverified' : needsHuman ? 'needs-human' : 'clean';
-      if (discussion && (result.findings.length || discussion.mention)) {
+      // Defer the automatic summary until the one allowed retry has run. A
+      // GitHub receipt would otherwise mark the unfinished review as complete.
+      const retry = !result.findings.length && !discussion?.mention &&
+        !(prev?.head === head && prev.retry) && result.checks.some(executionFailed);
+      if (discussion && !retry) {
         const live = JSON.parse(await gh(['pr', 'view', String(pr.number), '--repo', REPO, '--json', 'headRefOid,state,isDraft'])) as {headRefOid: string; state: string; isDraft: boolean};
         if (live.headRefOid !== head || live.state !== 'OPEN' || live.isDraft) {
           ctx.report({track: 'review', pr: pr.number, head, base, ...result, outcome: 'unstable'});
@@ -156,10 +163,8 @@ export async function review(ctx: ReviewContext, exec: Exec = spawnText): Promis
           summary.published++;
           outcome = 'published';
         }
+        completed[pr.number] = discussion.receipt;
       }
-      // Only an unfinished check without a published review can use its one retry.
-      const retry = outcome !== 'published' && result.checks.some(executionFailed) && !(prev?.head === head && prev.retry);
-      if (discussion && !retry) completed[pr.number] = discussion.receipt;
       const lifecycle = ctx.publish ? result.lifecycle : prev?.lifecycle;
       saved[pr.number] = {head, retry, publish: ctx.publish, lifecycle, published: lifecycle?.map(f => f.key) ?? prev?.published ?? [],
         evidenceKey:result.componentEvidence.length ? evidenceKey : null, mention:discussion?.receipt ?? prev?.mention};
@@ -623,8 +628,18 @@ function coverageText(coverage: Coverage): string {
   return lines.join('\n');
 }
 
+function noFindingsText({checks, coverage, lifecycle}: Publication): string {
+  if (!checks.length) return '이 변경에 적용할 자동 검사가 없습니다.';
+  if (checks.some(c => c.head === 'fail')) return '실패한 검사가 있습니다. 새로 게시할 검증된 지적은 없습니다.';
+  if (coverage.incomplete || lifecycle.some(item => item.unverified || item.status !== 'fixed')) {
+    return '새로 게시할 검증된 지적이 없습니다.';
+  }
+  return '**LGTM** · 자동 검사 범위에서 문제를 찾지 못했습니다.';
+}
+
 async function publishReview(gh: Gh, number: number, head: string, base: string,
-  {findings, coverage, duplicates, lifecycle}: Publication, {mention, receipt, summary: prior}: Discussion) {
+  result: Publication, {mention, receipt, summary: prior}: Discussion) {
+  const {findings, coverage, duplicates, lifecycle, componentEvidence} = result;
   const header = `### ${reviewer} · AI ${mention ? '재리뷰' : '리뷰'}\n\nDaleUI 하네스가 자동으로 작성했습니다. 사람의 승인이나 병합 판정이 아닙니다.\n\nhead \`${head.slice(0, 7)}\` · base \`${base.slice(0, 7)}\``;
   const prompt = '이 지적이 유용하면 👍, 쓰지 않겠다면 👎 리액션을 이 코멘트에 남겨 주세요.';
   const resolve = '수정 후에는 “수정했습니다” 답글 대신 Resolve conversation으로 스레드를 닫아 주세요.';
@@ -639,15 +654,15 @@ async function publishReview(gh: Gh, number: number, head: string, base: string,
     `- **${item.unverified ? '미검증' : statuses[item.status]}** · ${item.title}${item.thread ? ` · ${threads[item.thread]}` : ''}`);
   const summary = [
     header,
-    ...(coverage.incomplete ? ['일부 검사를 완료하지 못했습니다. 아래 결과는 전체 통과를 의미하지 않습니다.'] : []),
+    ...(!ordered.length ? [noFindingsText(result)] : []),
+    ...(coverage.incomplete && result.checks.length ? ['일부 검사를 완료하지 못했습니다. 아래 결과는 전체 통과를 의미하지 않습니다.'] : []),
+    ...componentEvidence.map(({component}) => `\`${component}\`의 화면이 시안과 일치하는지는 직접 확인해 주세요.`),
     ...(coverage.components.length || coverage.issues.length ? [coverageText(coverage)] : []),
     ...(duplicates ? [`기존 지적과 중복되는 ${duplicates}건은 다시 게시하지 않았습니다.`] : []),
-    ordered.length ? ordered.map(f=>`- ${badges[priority(f)]} ${f.title}${f.path ? ` · \`${f.path}:${f.line}\`` : ''}`).join('\n') :
-      '새로 게시할 검증된 지적이 없습니다.',
+    ...(ordered.length ? [ordered.map(f=>`- ${badges[priority(f)]} ${f.title}${f.path ? ` · \`${f.path}:${f.line}\`` : ''}`).join('\n')] : []),
     ...(history.length ? [`#### 이전 지적 추적\n\n${history.join('\n')}`] : []),
-    'P1: 공개 동작·패키지 계약 위반 · P2: 문서 링크 오류',
-    resolve,
-    `다시 검토하려면 PR 대화에 \`@${reviewer}\` 또는 \`@${reviewer} 리뷰\`만 새 댓글로 남겨 주세요. 다음 검사 주기(15분 간격)에 다시 실행합니다.`,
+    ...(ordered.length ? ['P1: 공개 동작·패키지 계약 위반 · P2: 문서 링크 오류', resolve] : []),
+    `재검토하려면 PR 대화에 \`@${reviewer} 리뷰\`만 새 댓글로 남겨 주세요. 15분마다 확인합니다.`,
     ...lifecycle.filter(item => item.scope).map(item => `<!-- daleui-harness:check:${item.key}:${item.scope}:${item.status} -->`),
     `<!-- ${summaryMark}${receipt} -->`,
   ].join('\n\n');

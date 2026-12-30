@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="536" viewBox="0 0 1000 536" role="img" aria-labelledby="title desc">
   <title id="title">코드와 문서가 리뷰로 올라가는 과정</title>
-  <desc id="desc">코드는 기준과 변경 커밋에서 비교하고 문서는 고정 버전의 구현과 대조합니다. 기존 논의와 반례를 확인한 후 새 지적만 게시하고 첫 종합 리뷰에 상태를 기록합니다.</desc>
+  <desc id="desc">코드는 기준과 변경 커밋에서 비교하고 문서는 고정 버전의 구현과 대조합니다. 기존 논의와 반례를 확인한 후 새 지적을 게시합니다. 코드 PR은 지적이 없어도 결과를 요약합니다.</desc>
   <rect width="1000" height="536" rx="18" fill="#f2f6fc"/>
   <g font-family="Pretendard,Apple SD Gothic Neo,Malgun Gothic,Noto Sans CJK KR,sans-serif" fill="#132d52">
     <g fill="white" stroke-width="1.6"><rect x="28" y="26" width="458" height="180" rx="12" stroke="#86aae6"/><rect x="514" y="26" width="458" height="180" rx="12" stroke="#79baae"/></g>
