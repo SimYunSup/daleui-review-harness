@@ -5,35 +5,59 @@ import {explore} from './explore';
 import {review} from './review';
 import {regressions} from './regressions';
 import {loadButtonDesignRecord} from './button-evidence';
-import {run} from './sandbox';
+import {run, withExplorationSnapshot} from './sandbox';
+import {scheduledBrowser} from './browser-runner';
 import {scheduledSkillEval} from './skill-eval';
-import type {RunOptions} from './types';
 
-interface Policy {mode:'off'|'read'|'comment'; skillEval:boolean}
+interface Policy {mode:'off'|'read'|'comment'; skillEval:boolean; browser:boolean}
 export function policy(env:Readonly<Record<string,string|undefined>>):Policy{
   const mode=env.DALEUI_PR_MODE??'off';
   if(mode!=='off'&&mode!=='read'&&mode!=='comment')throw Error('DALEUI_PR_MODE must be off, read or comment');
-  const skillEval=env.DALEUI_SKILL_EVAL??'1';
-  if(skillEval!=='0'&&skillEval!=='1')throw Error('DALEUI_SKILL_EVAL must be 0 or 1');
-  return {mode,skillEval:skillEval==='1'};
+  const enabled=(key: string)=>{
+    const value=env[key]??'1';
+    if(value!=='0'&&value!=='1')throw Error(`${key} must be 0 or 1`);
+    return value==='1';
+  };
+  return {mode,skillEval:enabled('DALEUI_SKILL_EVAL'),browser:enabled('DALEUI_BROWSER_EXPLORE')};
 }
-export function schedules(config:Policy,jobs:{explore:()=>Promise<unknown>;review:(publish:boolean)=>Promise<unknown>;skillEval:()=>Promise<unknown>}){
+export function schedules(config:Policy,jobs:{explore:()=>Promise<unknown>;browser:()=>Promise<unknown>;review:(publish:boolean)=>Promise<unknown>;skillEval:()=>Promise<unknown>}){
   const tasks=[{name:'explore',minutes:60,run:jobs.explore}];
+  if(config.browser)tasks.push({name:'browser',minutes:60,run:jobs.browser});
   if(config.mode!=='off')tasks.push({name:'review',minutes:15,run:()=>jobs.review(config.mode==='comment')});
   if(config.skillEval)tasks.push({name:'skill-eval',minutes:60,run:jobs.skillEval});
   return tasks;
 }
+export async function runSweep(track:'explore'|'browser', repo:string, dir:string) {
+  const ref=`refs/harness/${track}-head`;
+  let sha: string | undefined;
+  try {
+    await command('git',['-C',repo,'fetch','--no-tags','--no-write-fetch-head','origin',`+HEAD:${ref}`]);
+    sha=await command('git',['-C',repo,'rev-parse','--verify',`${ref}^{commit}`]);
+    await withExplorationSnapshot(repo,sha,seed=>withState(dir,track,async ctx=>{
+      if(track==='browser'){
+        const summary=await scheduledBrowser(dir,seed);
+        ctx.report(summary);
+        console.log(`browser: ${summary.component} · ${seed.sha} · install ${seed.installMs}ms · ${summary.runs.map(r=>`${r.name}: ${r.classification}`).join(', ')}`);
+      }else{
+        const summary=await explore({...ctx,repo,sha:seed.sha,plan,run:(rev,options)=>run(repo,rev,options,seed)});
+        console.log(`explore: ${summary.components.join(', ')} · ${seed.sha} · install ${seed.installMs}ms · ${summary.runs} runs`);
+      }
+    }));
+  }catch(error){
+    // Record a setup failure separately so a partial sweep never advances the cursor.
+    await withState(dir,track,async ctx=>ctx.report({kind:`${track}-error`,sha,error:String(error).slice(-2000)}));
+    throw error;
+  }
+}
+
 if(import.meta.main){
   const config=policy(process.env);
   const root=resolve(import.meta.dir,'..'),repo=resolve(process.env.DALEUI_REPO??join(root,'../daleui')),dir=resolve(process.env.DALEUI_STATE_DIR??join(root,'.harness'));
-  const common={repo,plan,run:(sha:string,options:RunOptions)=>run(repo,sha,options)};
   const jobs=schedules(config,{
-    explore:()=>withState(dir,'explore',async ctx=>{
-      await command('git',['-C',repo,'fetch','--no-tags','origin','+HEAD:refs/harness/explore-head']);
-      const sha=await command('git',['-C',repo,'rev-parse','--verify','refs/harness/explore-head^{commit}']);
-      return explore({...common,...ctx,sha});
-    }),
-    review:publish=>withState(dir,'review',ctx=>review({...common,...ctx,publish,regressions:regressions(join(root,'cases')),buttonDesign:loadButtonDesignRecord(process.env.DALEUI_BUTTON_DESIGN_RECORD)})),
+    explore:()=>runSweep('explore',repo,dir),
+    browser:()=>runSweep('browser',repo,dir),
+    review:publish=>withState(dir,'review',ctx=>review({...ctx,repo,plan,run:(sha,options)=>run(repo,sha,options),
+      publish,regressions:regressions(join(root,'cases')),buttonDesign:loadButtonDesignRecord(process.env.DALEUI_BUTTON_DESIGN_RECORD)})),
     skillEval:async()=>{
       const evalDir=join(dir,'evals');
       const result=await withState(evalDir,'review',ctx=>scheduledSkillEval(ctx,{repo,dir:evalDir}));

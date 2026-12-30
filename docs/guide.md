@@ -86,6 +86,7 @@ bun src/service.ts
 | `DALEUI_REPO` | 하네스 옆 `../daleui` | 검증할 DaleUI 체크아웃 |
 | `DALEUI_STATE_DIR` | 하네스 안 `.harness` | 상태·증거·문서 평가를 저장할 디렉터리 |
 | `HARNESS_MODEL` | `anthropic/claude-opus-5-5` | `omp`에서 사용할 모델 ID |
+| `DALEUI_BROWSER_EXPLORE` | `1` | PR 모드와 독립적으로 Chromium 자동 탐색 실행. `0`이면 브라우저 탐색만 끔 |
 | `DALEUI_SKILL_EVAL` | `1` | PR 모드와 독립적으로 하루 한 번 스킬 회귀 평가 자동 실행. `0`이면 끔 |
 
 <a id="results" name="results"></a>
@@ -96,6 +97,8 @@ bun src/service.ts
 | 확인할 내용 | 저장 위치 |
 | --- | --- |
 | 탐색에서 발견한 실패와 재현 로그 | `explore.sqlite` → `evidence` |
+| 브라우저 탐색 요약·실행 오류 | `browser.sqlite` → `evidence` |
+| 브라우저 화면·조작 기록·재현 테스트 | `browser/<컴포넌트>/<실행>/` |
 | 코드 PR의 검사별 판정과 게시 상태 | `review.sqlite` → `evidence` |
 | 문서 PR 교정안과 근거 | `docs/review.sqlite` → `evidence` |
 | 스킬별 선택 결과와 소요 시간 | `evals/skill-*/summary.json` |
@@ -123,12 +126,18 @@ Discord 탐색 알림은 테스트 출처, 재현 조건, 기대 동작, Vitest�
 
 컴포넌트 탐색과 코드 검증은 지정한 커밋을 별도 Docker 볼륨에 풀어 실행합니다. 커밋하지 않은 변경은 검사에 포함하지 않습니다.
 
+기본 브랜치 자동 탐색에서는 한 회차의 의존성을 한 번만 설치합니다. 같은 커밋의 Vitest와 브라우저 탐색이 겹치면 설치 결과를 함께 사용하되, 각 검사는 별도 복사본에서 실행합니다. 설치가 2분 안에 끝나지 않으면 해당 회차를 오류로 기록하고 다음 주기에 다시 시도합니다. 다운로드한 패키지는 설치 전용 Docker 볼륨에 보관합니다. PR 검토와 수동 실행은 이 캐시를 사용하지 않습니다.
+
 ![커밋 스냅샷에서 링크·테스트·패키지 검사를 실행하는 격리 단계](sandbox.svg)
 
 <a id="browser" name="browser"></a>
 ## 브라우저 탐색
 
-아래는 PR에 게시하지 않는 수동 검사입니다. 목표가 정해진 탐색은 `bun run explore:switch [git-ref]`, 상위 라이브러리 버전 비교는 `bun run probe:upstream switch-controlled 5.39.3 5.40.3`으로 실행합니다.
+서비스를 시작할 때와 각 탐색 종료 60분 후에 최신 기본 브랜치의 스토리 한 컴포넌트를 탐색합니다. 방문하지 않았거나 가장 오래전에 살펴본 컴포넌트부터 선택합니다. Chromium에서 키보드와 마우스를 각각 최대 8단계까지 `agent` 모드로 조작하고, 새 세션에서 재현 결과를 확인합니다. Vitest나 PR 검토의 완료를 기다리지 않습니다.
+
+컴포넌트별로 최근 자동 실행 30개의 화면과 기록을 보관합니다. 수동 실행 기록은 자동으로 삭제하지 않습니다. `browser.sqlite`에는 실행별 커밋, 결과 경로, 조작 횟수, 판정과 오류가 남습니다. 브라우저 탐색 결과는 GitHub에 게시하지 않습니다.
+
+아래 명령으로 직접 실행할 수도 있습니다. 목표가 정해진 탐색은 `bun run explore:switch [git-ref]`, 상위 라이브러리 버전 비교는 `bun run probe:upstream switch-controlled 5.39.3 5.40.3`으로 실행합니다.
 
 `bun run explore:browser`는 `DALEUI_REPO`(기본 `../daleui`)에서 커밋을 읽고 `src/components/<이름>/<이름>.stories.tsx`가 있는 컴포넌트를 고릅니다. 대상 작업 트리에 파일을 만들거나 수정하지 않습니다. Docker에서 실제 스토리를 렌더링한 뒤 화면마다 새로 발견한 조작 중 하나를 고릅니다. 기존 서비스의 Vitest 생성·PR 검토와 독립적이며 결과를 자동 게시하거나 `cases/`에 등록하지 않습니다.
 

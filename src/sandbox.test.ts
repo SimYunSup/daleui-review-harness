@@ -2,7 +2,7 @@ import {afterAll, beforeAll, describe, expect, test} from 'bun:test';
 import * as fs from 'node:fs';
 import {tmpdir} from 'node:os';
 import * as path from 'node:path';
-import {checkMarkdownLinks, classifyVitest, run} from './sandbox';
+import {checkMarkdownLinks, classifyVitest, run, withExplorationSnapshot} from './sandbox';
 
 const SHA = 'a'.repeat(40);
 const docker = Bun.spawnSync(['docker', 'version'], {stdout: 'ignore', stderr: 'ignore'}).exitCode === 0;
@@ -137,6 +137,22 @@ describe.skipIf(!docker || !daleui)('run in Docker against DaleUI', () => {
   const sha = daleui ? git(daleui, 'rev-parse', 'HEAD') : '';
   const repo = daleui ?? '';
   const generated = (body: string) => `import { render, screen } from "@testing-library/react";\nimport { test, expect } from "vitest";\nimport { Button } from "./Button";\n\n${body}\n`;
+
+  test('shared exploration dependencies never share generated files or revisions', async () => {
+    await withExplorationSnapshot(repo, sha, async seed => {
+      const first = await withExplorationSnapshot(repo, sha, other => run(repo, sha, {
+        component: 'Button', source: generated('test("첫 번째", () => { render(<Button>이전</Button>); expect(screen.getByRole("button")).toHaveTextContent("이전"); });'),
+      }, other));
+      expect(first.status).toBe('pass');
+      const second = await run(repo, sha, {
+        component: 'Button', source: generated('test("두 번째", () => { render(<Button>다음</Button>); expect(screen.getByRole("button")).toHaveTextContent("다음"); });'),
+      }, seed);
+      expect(second.status).toBe('pass');
+      const mismatch = await run(repo, SHA, {component: 'Button', files: ['src/components/Button/Button.test.tsx']}, seed);
+      expect(mismatch.status).toBe('error');
+      expect(mismatch.log).toContain('revision mismatch');
+    });
+  }, 360_000);
 
   test('selected Vitest files pass', async () => {
     const r = await run(repo, sha, {component:'Button',files: ['src/components/Button/Button.test.tsx']});

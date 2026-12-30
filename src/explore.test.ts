@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { explore } from "./explore";
+import { browserTargets } from "./browser-runner";
 import type { ExploreContext, RunResult } from "./types";
 
 type Report = Record<string, unknown>;
@@ -30,6 +31,8 @@ beforeAll(() => {
   put("src/components/Button/Button.tsx", "export function Button() { return <button>COMMITTED_BUTTON</button>; }\n");
   put("src/components/Button/Button.test.tsx", "test(\"텍스트와 함께 버튼이 렌더링됨\", () => {});\n");
   put("src/components/Checkbox/Checkbox.tsx", "import type { FieldProps } from \"../shared/types\";\nexport function Checkbox(_: FieldProps) { return <input type=\"checkbox\" />; }\n");
+  put("src/components/Button/Button.stories.tsx", "export const Basic = {};\n");
+  put("src/components/Checkbox/Checkbox.stories.tsx", "export const Basic = {};\n");
   put("src/components/Label/Label.tsx", "export function Label() { return <label>LABEL</label>; }\n");
   put("src/components/shared/types.ts", "export interface FieldProps { SHARED_FIELD_PROPS?: string }\n");
   git("add", ".");
@@ -39,12 +42,26 @@ beforeAll(() => {
   put("src/components/Button/Button.tsx", "WORKTREE_ONLY\n");
   put("skills/daleui/components.md", "## Button\n\nWORKTREE_ONLY");
   put("src/components/Zeta/Zeta.tsx", "export const Zeta = () => null;\n");
+  put("src/components/Zeta/Zeta.stories.tsx", "export const Basic = {};\n");
 });
 
 afterAll(() => rmSync(repo, { recursive: true, force: true }));
 
 const fetchSpy = spyOn(globalThis, "fetch");
 afterEach(() => fetchSpy.mockReset());
+
+test("브라우저는 커밋된 스토리 중 미방문 대상을 먼저 고르고 실패한 대상에 머무르지 않는다", async () => {
+  const base = join(repo, "browser");
+  expect(await browserTargets(repo, sha, base, {all: true})).toEqual(["Button", "Checkbox"]);
+  expect(await browserTargets(repo, sha, base)).toEqual(["Button"]);
+  put("browser/Button/2026-12-01T00-00-00.000Z-auto-first/error.json", "{}");
+  expect(await browserTargets(repo, sha, base)).toEqual(["Checkbox"]);
+  put("browser/Checkbox/2026-12-02T00-00-00.000Z-second/report.json", "{}");
+  expect(await browserTargets(repo, sha, base)).toEqual(["Button"]);
+  expect(await browserTargets(repo, sha, base, {requested: "Checkbox"})).toEqual(["Checkbox"]);
+  expect(await browserTargets(repo, sha, base, {since: sha})).toEqual([]);
+  await expect(browserTargets(repo, sha, base, {requested: "Zeta"})).rejects.toThrow("탐색할 스토리가 없습니다");
+});
 
 const FIXTURE_COMMIT = "1".repeat(40);
 

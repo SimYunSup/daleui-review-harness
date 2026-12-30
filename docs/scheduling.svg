@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="286" viewBox="0 0 1000 286" role="img" aria-labelledby="title desc">
   <title id="title">서비스 실행 모드</title>
-  <desc id="desc">탐색만 실행 · 게시 없이 검토 · 검증된 결과 게시. 탐색은 종료 60분 후, PR은 15분 후 다시 확인합니다. 스킬 평가는 하루 한 번입니다.</desc>
+  <desc id="desc">Vitest와 브라우저 탐색은 각각 종료 60분 후, PR은 15분 후 다시 확인합니다. 스킬 평가는 하루 한 번입니다.</desc>
   <rect width="1000" height="286" rx="18" fill="#f2f6fc"/>
   <g font-family="Pretendard,Apple SD Gothic Neo,Malgun Gothic,Noto Sans CJK KR,sans-serif" fill="#132d52">
     <g transform="translate(22 22)">
@@ -23,6 +23,6 @@
     </g>
     <rect x="22" y="202" width="956" height="62" rx="12" fill="#17365f"/>
     <text x="42" y="241" fill="white" font-size="20" font-weight="700">작업 주기</text>
-    <text x="175" y="241" fill="#e2eeff" font-size="18">탐색은 종료 60분 후, PR은 15분 후 다시 확인합니다. 스킬 평가는 하루 한 번입니다.</text>
+    <text x="175" y="241" fill="#e2eeff" font-size="18">Vitest와 브라우저 탐색은 각각 종료 60분 후, PR은 15분 후, 스킬 평가는 하루 한 번</text>
   </g>
 </svg>

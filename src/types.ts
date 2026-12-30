@@ -1,7 +1,7 @@
 import type {Observation} from './behavior';
 import type {Regression} from './regressions';
 import type {ButtonDesignRecord} from './button-evidence';
-export type Track = 'explore' | 'review';
+export type Track = 'explore' | 'browser' | 'review';
 export interface RunOptions {
   mode?: 'tests' | 'release' | 'light';
   source?: string;

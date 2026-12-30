@@ -1,13 +1,12 @@
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import type * as Fs from 'node:fs';
 import type * as Path from 'node:path';
 import type {RunOptions, RunResult} from './types';
 import {instrument, observations} from './behavior';
 
-// Every run gets fresh Docker volumes holding a `git archive` snapshot: no .git, no host mounts, no host env.
-// Network is enabled only for `bun install --ignore-scripts`; anything that executes repository code runs with
-// `--network none`. Consumer verification uses a second volume that untrusted code never touches before its
-// networked install.
+// Each execution gets a private git snapshot: no .git, host mounts or host env.
+// Only the default-branch sweeps share a pre-install; PRs and manual runs never use it.
+// Only dependency installation has network access. Code runs with --network none.
 
 const IMAGE = 'oven/bun:1.3.14-slim';
 const PLAYWRIGHT = '1.57.0';
@@ -33,9 +32,10 @@ const ENV = {
 
 const EXTRACT = 'set -eu; mkdir -p /home/bun/repo /home/bun/out; exec tar -x --no-same-owner -C /home/bun/repo -f -';
 const INSTALL = `set -eu
-cd /home/bun/repo
+cd "$1/repo"
+shift
 test -f bun.lock || test -f bun.lockb || { echo 'harness: snapshot has no bun lockfile' >&2; exit ${SETUP}; }
-exec bun install --frozen-lockfile --ignore-scripts --no-progress`;
+exec bun install --frozen-lockfile --ignore-scripts --no-progress "$@"`;
 const CODEGEN = `if [ -x node_modules/.bin/panda ]; then node_modules/.bin/panda codegen || STEP_FAILED 'panda codegen failed'; fi`;
 const TESTS = `set -u
 cd /home/bun/repo
@@ -130,12 +130,12 @@ export async function runBrowserProbe(dependencies: Record<string, string>, app:
   }
 }
 
-export async function run(repo: string, sha: string, options: RunOptions): Promise<RunResult> {
+export async function run(repo: string, sha: string, options: RunOptions, seed?: ExplorationSnapshot): Promise<RunResult> {
   const invalid = validate(sha, options);
   if (invalid) return {status: 'error', log: `error: ${invalid}`};
   const box = new Sandbox();
   try {
-    const verdict = await check(box, repo, sha, options);
+    const verdict = await check(box, repo, sha, options, seed);
     return box.result(verdict);
   } catch (e) {
     return box.result({status: 'error', reason: e instanceof Error ? e.message : String(e)});
@@ -159,6 +159,67 @@ async function snapshot(box: Sandbox, repo: string, sha: string): Promise<string
   return work;
 }
 
+export interface ExplorationSnapshot {
+  readonly repo: string;
+  readonly sha: string;
+  readonly volume: string;
+  readonly installMs: number;
+}
+
+async function prepareExploration(box: Sandbox, repo: string, sha: string): Promise<ExplorationSnapshot> {
+  if (!FULL_SHA.test(sha)) throw Error('Expected a pinned exploration commit');
+  const volume = await snapshot(box, repo, sha);
+  // Only the frozen, script-free installer can see this project's package cache.
+  // Copy files across volumes so even a writable test cannot change cached packages.
+  const cache = `daleui-explore-bun-${createHash('sha256').update(repo).digest('hex').slice(0, 16)}`;
+  const install = await box.phase('install', INSTALL, {
+    mounts: [`${volume}:/mnt/work`, `${cache}:/home/bun`], network: true, timeoutMs: 2 * MINUTE,
+    args: ['/mnt/work', '--backend=copyfile', '--network-concurrency=16'],
+  });
+  if (!ok(install)) throw Error(box.result(error(describe('exploration dependency install', install))).log);
+  return {repo, sha, volume, installMs: Math.round(install.seconds * 1000)};
+}
+
+// Overlapping browser and Vitest sweeps can use one install. Release the seed as
+// soon as its last reader leaves, including when preparation or a sweep failed.
+const preparing = new Map<string, {box: Sandbox; ready: Promise<ExplorationSnapshot>; readers: number}>();
+export async function withExplorationSnapshot<T>(repo: string, sha: string, work: (seed: ExplorationSnapshot) => Promise<T>): Promise<T> {
+  const key = `${repo}\0${sha}`;
+  let entry = preparing.get(key);
+  if (!entry) {
+    const box = new Sandbox();
+    entry = {box, ready: prepareExploration(box, repo, sha), readers: 0};
+    preparing.set(key, entry);
+  }
+  entry.readers++;
+  try {
+    return await work(await entry.ready);
+  } finally {
+    if (--entry.readers === 0) {
+      preparing.delete(key);
+      await entry.box.dispose();
+    }
+  }
+}
+
+async function installedSnapshot(box: Sandbox, repo: string, sha: string, seed?: ExplorationSnapshot) {
+  if (seed) {
+    if (seed.repo !== repo || seed.sha !== sha) throw Error('Exploration snapshot revision mismatch');
+    const volume = await box.volume();
+    // Mount the seed only for the copy. Preserve relative links and use CoW when supported.
+    const copy = await box.phase('copy', 'set -eu; mkdir -p /home/bun/out; cp -a --reflink=auto /mnt/seed/repo /home/bun/repo', {
+      mounts: [`${seed.volume}:/mnt/seed:ro`, `${volume}:/home/bun`], timeoutMs: MINUTE,
+    });
+    if (!ok(copy)) throw Error(describe('exploration snapshot copy', copy));
+    return volume;
+  }
+  const volume = await snapshot(box, repo, sha);
+  const install = await box.phase('install', INSTALL, {
+    mounts: [`${volume}:/home/bun`], args: ['/home/bun'], network: true, timeoutMs: 15 * MINUTE,
+  });
+  if (!ok(install)) throw Error(describe('locked dependency install', install));
+  return volume;
+}
 /** A portable Storybook entry point for both exploration and exported replays. */
 export async function storyApp(component: string): Promise<string> {
   if (!/^[A-Z][A-Za-z0-9]*$/.test(component)) throw Error('invalid component name');
@@ -192,16 +253,13 @@ await Bun.build({
   }}],
 });`;
 
-// Manual, reference-only browser evidence. Use the snapshot's locked dependencies
-// and real Panda styles, not the independently versioned upstream comparison app.
+// Reference-only browser evidence uses the snapshot's dependencies and real Panda styles.
 async function withSnapshotApp<T>(repo: string, sha: string, app: string,
-  work: (box: Sandbox, mounts: string[]) => Promise<T>): Promise<T> {
+  work: (box: Sandbox, mounts: string[]) => Promise<T>, seed?: ExplorationSnapshot): Promise<T> {
   if (!FULL_SHA.test(sha)) throw Error('sha must be a full lowercase commit id');
   const box = new Sandbox();
   try {
-    const mounts = [`${await snapshot(box, repo, sha)}:/home/bun`];
-    const install = await box.phase('install', INSTALL, {mounts, network: true, timeoutMs: 15 * MINUTE});
-    if (!ok(install)) throw Error(describe('locked dependency install', install));
+    const mounts = [`${await installedSnapshot(box, repo, sha, seed)}:/home/bun`];
     const bundle = await box.phase('bundle', `set -eu
 cd /home/bun/repo
 STEP_FAILED() { echo "harness: $1" >&2; exit ${SETUP}; }
@@ -237,7 +295,7 @@ type BrowserWork<T> = (exchange: (command: unknown) => Promise<unknown>, index: 
 
 /** One build, one independent networkless Playwright container per serial command stream. */
 export async function withBrowserSessions<T>(repo: string, sha: string, component: string, worker: string,
-  count: number, work: BrowserWork<T>): Promise<T[]> {
+  count: number, work: BrowserWork<T>, seed?: ExplorationSnapshot): Promise<T[]> {
   if (!Number.isInteger(count) || count < 1 || count > 3) throw Error('expected 1–3 browser sessions');
   const bytes = Buffer.byteLength(worker);
   if (!bytes || bytes > 120 * 1024 || worker.includes('\0')) throw Error('invalid browser worker source');
@@ -254,7 +312,7 @@ export async function withBrowserSessions<T>(repo: string, sha: string, componen
       if (result.status === 'rejected') throw result.reason;
       return result.value;
     });
-  });
+  }, seed);
 }
 
 async function browserSession<T>(argv: string[], worker: string, index: number, work: BrowserWork<T>): Promise<T> {
@@ -321,10 +379,10 @@ async function browserSession<T>(argv: string[], worker: string, index: number, 
   }
 }
 
-async function check(box: Sandbox, repo: string, sha: string, options: RunOptions): Promise<Verdict> {
-  const work = await snapshot(box, repo, sha);
-  const repoMount = [`${work}:/home/bun`];
+async function check(box: Sandbox, repo: string, sha: string, options: RunOptions, seed?: ExplorationSnapshot): Promise<Verdict> {
   const mode = options.mode ?? 'tests';
+  const work = mode === 'light' ? await snapshot(box, repo, sha) : await installedSnapshot(box, repo, sha, seed);
+  const repoMount = [`${work}:/home/bun`];
   if (mode === 'light') {
     const light = await box.phase('markdown-links', LIGHT, {
       mounts: repoMount, timeoutMs: 3 * MINUTE,
@@ -332,9 +390,6 @@ async function check(box: Sandbox, repo: string, sha: string, options: RunOption
     });
     return byExit(light, 'local Markdown links');
   }
-
-  const install = await box.phase('install', INSTALL, {mounts: repoMount, network: true, timeoutMs: 15 * MINUTE});
-  if (!ok(install)) return error(describe('locked dependency install', install));
 
   if (mode === 'tests') {
     const gen = options.source !== undefined ? `src/components/${options.component}/${options.component}.harness.test.tsx` : '';
