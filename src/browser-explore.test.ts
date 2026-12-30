@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {exploreBrowser, historyOf, type Profile} from './browser-explore';
 import {compareHistory, parseSuite} from './browser-history';
+import {browserFindings} from './browser-runner';
 
 const profile: Profile = {engine: 'chromium', persona: 'keyboard', contrast: 'no-preference', reducedMotion: 'no-preference', width: 900, height: 600};
 const settings = {component:'Checkbox',profile,steps:5,history:[],mode:'agent' as const};
@@ -62,6 +63,25 @@ test('an unvisited failure stays unverified, a verified return is distinguishabl
   const next=controls();
   await exploreBrowser(next.exchange,{...settings,mode:'robot',history:[{...failed,steps:failed.steps.slice(0,2)}],steps:2,plan:choice});
   assert.equal(next.actions[0],'Tab');
+});
+
+test('only replayed browser defects produce alerts, independent of input path and without page labels', async () => {
+  const [failure]=await exploreBrowser(controls().exchange,{...settings,plan:choice});
+  const [flaky]=await exploreBrowser(controls(true).exchange,{...settings,plan:choice});
+  const [interrupted]=await exploreBrowser(controls().exchange,{...settings,plan:async()=>'{}'});
+  const [passed]=await exploreBrowser(controls().exchange,{...settings,steps:1,plan:choice});
+  assert.deepEqual(browserFindings('Checkbox',[flaky,interrupted,passed]),[]);
+  const mouse=structuredClone(failure);
+  mouse.profile.persona='mouse';
+  mouse.steps.at(-1)!.action='click: label @everyone private page text';
+  const findings=browserFindings('Checkbox',[mouse,failure]);
+  assert.equal(findings.length,1);
+  assert.equal(findings[0].issue,'checked-formdata-mismatch');
+  assert.ok(findings[0].behavior.includes('chromium/mouse'));
+  assert.match(findings[0].behavior,/→ click$/);
+  assert.doesNotMatch(findings[0].behavior,/@everyone|private page text/);
+  assert.equal(findings[0].fingerprint,browserFindings('Checkbox',[failure])[0].fingerprint);
+  assert.notEqual(findings[0].fingerprint,browserFindings('Checkbox',[{...failure,story:'Disabled'}])[0].fingerprint);
 });
 
 test('model-free replay rejects a suite with no checkable path',()=>{

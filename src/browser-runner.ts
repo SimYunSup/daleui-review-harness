@@ -1,10 +1,11 @@
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {mkdir, readdir, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {exploreBrowser, historyOf, type History, type Mode, type Profile} from './browser-explore';
+import {exploreBrowser, historyOf, type History, type Journey, type Mode, type Profile} from './browser-explore';
 import {compareHistory, compileTest} from './browser-history';
 import {command, plan, planModel} from './runtime';
 import {withBrowserSessions, type ExplorationSnapshot} from './sandbox';
+import type {StateContext} from './types';
 
 export const desktop = {width: 1024, height: 720, contrast: 'no-preference', reducedMotion: 'no-preference'} as const;
 const historyLimit = 30;
@@ -80,12 +81,48 @@ export async function runBrowserTarget({repo, sha, base, component, profiles, st
   }
 }
 
-export async function scheduledBrowser(dir: string, seed: ExplorationSnapshot) {
+const issueLabels: Record<string, string> = {
+  'horizontal-overflow': '화면 너비를 벗어나는 콘텐츠',
+  'focus-hidden': '숨겨진 요소에 포커스가 이동함',
+  'checked-aria-mismatch': '선택 상태와 접근성 속성이 다름',
+  'checked-visual-mismatch': '선택 상태와 화면 표시가 다름',
+  'checked-formdata-mismatch': '선택 상태와 폼 제출값이 다름',
+  'clipped-control': '조작 요소의 일부가 잘림',
+  'missing-accessible-control': '접근성 트리에서 선택 항목을 찾을 수 없음',
+  'missing-accessible-name': '조작 요소에 접근 가능한 이름이 없음',
+  'page-error': '브라우저에서 스크립트 오류 발생',
+};
+
+export function browserFindings(component: string, runs: readonly Journey[]) {
+  const findings = [];
+  const seen = new Set<string>();
+  for (const run of runs) {
+    if (run.classification !== 'reproducible-failure' || !/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/.test(run.story)) continue;
+    const {engine, persona} = run.profile;
+    const failed = run.steps.find(step => step.status === 'fail');
+    for (const issue of failed?.snapshot?.issues ?? []) {
+      if (!Object.hasOwn(issueLabels, issue)) continue;
+      // The same issue can be reached by several profiles, paths and commits.
+      const fingerprint = createHash('sha256').update(JSON.stringify(['browser', component, run.story, issue])).digest('hex').slice(0, 24);
+      if (seen.has(fingerprint)) continue;
+      seen.add(fingerprint);
+      // Keep page text, screenshots and model output in the local report.
+      const path = run.steps.map(step => step.action.split(/[: ]/, 1)[0]).filter(verb => /^[A-Za-z0-9_+-]{1,32}$/.test(verb));
+      const behavior = `브라우저 · ${run.story} · ${engine}/${persona}\n${issueLabels[issue]} (${issue})\n조작: ${path.join(' → ')}`;
+      findings.push({kind: 'browser-case', component, classification: run.classification, fingerprint,
+        story: run.story, engine, persona, issue, behavior});
+    }
+  }
+  return findings;
+}
+
+export async function scheduledBrowser(dir: string, seed: ExplorationSnapshot, report: StateContext['report']) {
   const {repo, sha, installMs} = seed;
   const base = join(dir, 'browser');
   const [component] = await browserTargets(repo, sha, base);
   const {folder, runs, changes} = await runBrowserTarget({repo, sha, base, component, seed, mode: 'agent', steps: 8,
     profiles: [{...desktop, engine: 'chromium', persona: 'keyboard'}, {...desktop, engine: 'chromium', persona: 'mouse'}]});
+  for (const finding of browserFindings(component, runs)) report({...finding, sha, folder});
   return {kind: 'browser-sweep', component, sha, installMs, folder, changes,
     runs: runs.map(({name, classification, steps, modelCalls, missedBranches}) => ({
       name, classification, steps: steps.length, modelCalls, missedBranches: missedBranches.length,

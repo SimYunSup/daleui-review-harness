@@ -22,7 +22,7 @@ export function policy(env:Readonly<Record<string,string|undefined>>):Policy{
 }
 export function schedules(config:Policy,jobs:{explore:()=>Promise<unknown>;browser:()=>Promise<unknown>;review:(publish:boolean)=>Promise<unknown>;skillEval:()=>Promise<unknown>}){
   const tasks=[{name:'explore',minutes:60,run:jobs.explore}];
-  if(config.browser)tasks.push({name:'browser',minutes:60,run:jobs.browser});
+  if(config.browser)tasks.push({name:'browser',minutes:15,run:jobs.browser});
   if(config.mode!=='off')tasks.push({name:'review',minutes:15,run:()=>jobs.review(config.mode==='comment')});
   if(config.skillEval)tasks.push({name:'skill-eval',minutes:60,run:jobs.skillEval});
   return tasks;
@@ -35,7 +35,7 @@ export async function runSweep(track:'explore'|'browser', repo:string, dir:strin
     sha=await command('git',['-C',repo,'rev-parse','--verify',`${ref}^{commit}`]);
     await withExplorationSnapshot(repo,sha,seed=>withState(dir,track,async ctx=>{
       if(track==='browser'){
-        const summary=await scheduledBrowser(dir,seed);
+        const summary=await scheduledBrowser(dir,seed,ctx.report);
         ctx.report(summary);
         console.log(`browser: ${summary.component} · ${seed.sha} · install ${seed.installMs}ms · ${summary.runs.map(r=>`${r.name}: ${r.classification}`).join(', ')}`);
       }else{

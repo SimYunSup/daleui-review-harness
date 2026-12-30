@@ -24,7 +24,7 @@ test('skill eval is enabled by default without enabling PR review',async()=>{
     skillEval:async()=>events.push('skill-eval'),
   };
   const jobs=schedules(policy({}),actions);
-  expect(jobs.map(({name,minutes})=>[name,minutes])).toEqual([['explore',60],['browser',60],['skill-eval',60]]);
+  expect(jobs.map(({name,minutes})=>[name,minutes])).toEqual([['explore',60],['browser',15],['skill-eval',60]]);
   for(const job of jobs)await job.run();
   expect(events).toEqual(['explore','browser','skill-eval']);
   expect(schedules(policy({DALEUI_BROWSER_EXPLORE:'0'}),actions).map(job=>job.name)).toEqual(['explore','skill-eval']);
